@@ -60,6 +60,10 @@ test('sample parking activity has finished visits and exactly one vehicle still 
   assert.equal((await one('SELECT count(*)::int AS n FROM parking_records WHERE exited_at IS NOT NULL')).n, 6);
 });
 
+test('every sample parking area has a description', async () => {
+  assert.equal((await one('SELECT count(*)::int AS n FROM parking_areas WHERE description IS NULL')).n, 0);
+});
+
 test('every sticker application has history rows', async () => {
   const missing = await one(`SELECT count(*)::int AS n FROM campus_stickers s
                               WHERE NOT EXISTS (SELECT 1 FROM sticker_application_history h WHERE h.application_id = s.id)`);

@@ -35,9 +35,9 @@ const VEHICLES = [
 
 // Approximate points around the campus; the capacities are made up.
 const AREAS = [
-  { name: 'Main Gate Lot', latitude: 13.6218, longitude: 123.1816, capacity: 120 },
-  { name: 'Library Lot', latitude: 13.6224, longitude: 123.1822, capacity: 60 },
-  { name: 'Gymnasium Lot', latitude: 13.6209, longitude: 123.1809, capacity: 40 },
+  { name: 'Main Gate Lot', latitude: 13.6218, longitude: 123.1816, capacity: 120, description: 'Open lot just inside the main gate. Sample data.' },
+  { name: 'Library Lot', latitude: 13.6224, longitude: 123.1822, capacity: 60, description: 'Beside the library; mostly faculty parking. Sample data.' },
+  { name: 'Gymnasium Lot', latitude: 13.6209, longitude: 123.1809, capacity: 40, description: 'Behind the gymnasium; overflow parking. Sample data.' },
 ];
 
 async function addApplication(vehicle, ownerId, adminId, plan) {
@@ -126,9 +126,11 @@ export async function loadSampleData() {
     const found = await pool.query('SELECT id FROM parking_areas WHERE lower(name) = lower($1)', [data.name]);
     area[data.name] = found.rows[0]?.id
       ?? (await pool.query(
-        'INSERT INTO parking_areas (name, latitude, longitude, capacity) VALUES ($1, $2, $3, $4) RETURNING id',
-        [data.name, data.latitude, data.longitude, data.capacity],
+        'INSERT INTO parking_areas (name, latitude, longitude, capacity, description) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+        [data.name, data.latitude, data.longitude, data.capacity, data.description],
       )).rows[0].id;
+    // Sample areas loaded before descriptions existed get one now (never overwrites a description).
+    await pool.query('UPDATE parking_areas SET description = $2 WHERE id = $1 AND description IS NULL', [area[data.name], data.description]);
   }
 
   await addParkingActivity(car['SAM 1001'], person.ana.id, area['Main Gate Lot'], { stillParked: true });

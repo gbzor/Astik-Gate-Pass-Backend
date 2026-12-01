@@ -133,10 +133,29 @@ restarts every year (campus year, Asia/Manila). `next_sticker_number()` keeps on
 number. Numbers already used by hand-typed stickers are skipped. A number typed by an admin is still accepted.
 To use this, the API must allow the number to be omitted and pass `NULL`.
 
+## Table: parking_areas
+
+The API queries this table directly (`src/services/parking.service.js`).
+
+| Column | Notes |
+|---|---|
+| id | uuid PK |
+| name | varchar(80), unique ignoring case, not blank |
+| latitude, longitude | numeric(9,6); -90 to 90 and -180 to 180 |
+| capacity | integer above 0 |
+| is_active | boolean, default `true` |
+| description | varchar(500), **optional** (`NULL` allowed), never blank when set; at most **500** characters |
+| created_at, updated_at | timestamptz |
+
+`description` was added with `ADD COLUMN IF NOT EXISTS`, so existing databases keep their rows and get the
+column when `schema.sql` is run again. A description longer than 500 characters is refused by Postgres
+(`22001`), so the API should validate the length first. The limit is meant to live in `constants.js` as
+`PARKING_AREA_DESCRIPTION_MAX_LENGTH = 500` (the REST API developer adds it).
+
 ## Other tables (created in `src/db/schema.sql`, functions still to come)
 
 `admin_accounts` (one row per admin user; created automatically by `users.create` for role `admin`),
-`parking_areas`, `parking_records`. Relationships and rules are documented inside `schema.sql`.
+`parking_records`. Relationships and rules are documented inside `schema.sql`.
 
 ## Setup
 

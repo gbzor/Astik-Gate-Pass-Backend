@@ -82,6 +82,14 @@ CREATE TABLE IF NOT EXISTS parking_areas (
   created_at  TIMESTAMPTZ  NOT NULL DEFAULT now(),
   updated_at  TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
+-- Optional text about the area (for example "Next to the library, 2 levels").
+-- Added with ADD COLUMN IF NOT EXISTS so databases created earlier upgrade without losing rows.
+-- The CHECK is part of the same statement, so it is added only together with the column.
+-- constants.js: PARKING_AREA_DESCRIPTION_MAX_LENGTH = 500 (VARCHAR(500) below). That constant does not
+-- exist yet: the REST API developer adds it, then this note is true.
+ALTER TABLE parking_areas
+  ADD COLUMN IF NOT EXISTS description VARCHAR(500)
+  CHECK (description IS NULL OR btrim(description) <> '');
 -- Case-insensitive unique name ("Gate A" and "gate a" are the same area).
 CREATE UNIQUE INDEX IF NOT EXISTS uq_parking_areas_name ON parking_areas(lower(name));
 
