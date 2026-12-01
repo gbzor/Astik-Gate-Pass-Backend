@@ -7,6 +7,7 @@ import {
   LONGITUDE_MAX,
   LONGITUDE_MIN,
   PARKING_AREA_CAPACITY_MAX,
+  PARKING_AREA_DESCRIPTION_MAX_LENGTH,
   PARKING_AREA_NAME_MAX_LENGTH,
   PARKING_AREA_NAME_PATTERN,
   PARKING_AREA_SORT_DEFAULT,
@@ -41,6 +42,14 @@ const coordinate = (min, max, label) => z.number({ error: `Enter the ${label} as
 const latitude = coordinate(LATITUDE_MIN, LATITUDE_MAX, 'latitude');
 const longitude = coordinate(LONGITUDE_MIN, LONGITUDE_MAX, 'longitude');
 
+// Optional text about the area. Line breaks are allowed; other invisible control characters
+// are not. Empty text (or null) means "no description": the database never stores blank text.
+const areaDescription = z.string({ error: 'Enter the description as text.' }).trim()
+  .max(PARKING_AREA_DESCRIPTION_MAX_LENGTH, `Use ${PARKING_AREA_DESCRIPTION_MAX_LENGTH} characters or fewer.`)
+  .refine((v) => !/\p{Cc}/u.test(v.replace(/\r?\n/g, '')), 'Remove special or invisible characters.')
+  .transform((v) => (v === '' ? null : v))
+  .nullable();
+
 const capacity = z.number({ error: 'Enter the capacity as a whole number.' })
   .int('Enter the capacity as a whole number.')
   .min(1, 'The capacity must be at least 1.')
@@ -52,15 +61,17 @@ export const createAreaSchema = z.object({
   latitude,
   longitude,
   capacity,
+  description: areaDescription.optional(),
 });
 
 // PATCH /api/parking/areas/:id (admin): send only the fields that change.
-// Deactivating and reactivating have their own routes.
+// Deactivating and reactivating have their own routes. description: null or "" removes it.
 export const updateAreaSchema = z.object({
   name: areaName.optional(),
   latitude: latitude.optional(),
   longitude: longitude.optional(),
   capacity: capacity.optional(),
+  description: areaDescription.optional(),
 }).refine((d) => Object.values(d).some((v) => v !== undefined), {
   message: 'Send at least one field to update.',
 });

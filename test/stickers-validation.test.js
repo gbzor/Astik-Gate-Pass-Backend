@@ -55,7 +55,8 @@ test('reject: a reason of 3-500 characters is required; control characters are r
 });
 
 test('admin list: only known statuses and sort columns', () => {
-  assert.equal(listApplicationsQuery.safeParse({ status: 'expired' }).success, false);
+  assert.equal(listApplicationsQuery.safeParse({ status: 'expired' }).success, true);
+  assert.equal(listApplicationsQuery.safeParse({ status: 'cancelled' }).success, false);
   assert.equal(listApplicationsQuery.safeParse({ sort: 'id;DROP TABLE users' }).success, false);
   assert.equal(listApplicationsQuery.safeParse({ limit: '1000' }).success, false);
   assert.deepEqual(listApplicationsQuery.parse({}), { sort: 'createdAt', order: 'desc', page: 1, limit: 20 });

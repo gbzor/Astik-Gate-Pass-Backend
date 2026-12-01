@@ -23,8 +23,11 @@ export const USER_STATUSES = Object.freeze(Object.values(USER_STATUS)); // schem
 export const LOGIN_PORTAL = Object.freeze({ MEMBER: 'user', ADMIN: 'admin' });
 
 // Campus sticker application statuses (schema.sql).
-// pending -> approved, or pending -> rejected. A reviewed application never changes again.
-export const STICKER_STATUS = Object.freeze({ PENDING: 'pending', APPROVED: 'approved', REJECTED: 'rejected' });
+// pending -> approved -> expired, or pending -> rejected. Admins only approve or reject;
+// the database sets 'expired' itself once expires_at has passed (expire_stickers()).
+export const STICKER_STATUS = Object.freeze({
+  PENDING: 'pending', APPROVED: 'approved', REJECTED: 'rejected', EXPIRED: 'expired',
+});
 export const STICKER_STATUSES = Object.freeze(Object.values(STICKER_STATUS));
 
 // Vehicle types a user can register (schema.sql).
@@ -86,6 +89,8 @@ export const STICKER_NUMBER_PATTERN = /^[A-Z0-9-]+$/;
 export const STICKER_MAX_VALIDITY_DAYS = 730;
 // Default validity duration when a sticker is approved (exactly 2 years upon approval).
 export const STICKER_VALIDITY_YEARS = 2;
+// How often the server marks lapsed approved stickers as 'expired' (also runs once at start).
+export const STICKER_EXPIRY_JOB_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
 
 // Reason shown to the applicant when an application is rejected.
 export const REJECTION_REASON_MIN_LENGTH = 3;
@@ -110,6 +115,10 @@ export const PARKING_STATUSES = Object.freeze(Object.values(PARKING_STATUS));
 // Parking area names, e.g. "Main Gate Lot" (schema.sql: VARCHAR(80), unique ignoring case).
 export const PARKING_AREA_NAME_MAX_LENGTH = 80;
 export const PARKING_AREA_NAME_PATTERN = /^[\p{L}\p{N} .,'()&/#-]+$/u;
+
+// Optional text about an area, e.g. "Next to the library, 2 levels" (schema.sql: VARCHAR(500),
+// NULL or not blank).
+export const PARKING_AREA_DESCRIPTION_MAX_LENGTH = 500;
 
 // Most vehicles one parking area can hold (schema.sql only requires more than 0).
 // Stops typos like 50000 from making an area look endlessly free.

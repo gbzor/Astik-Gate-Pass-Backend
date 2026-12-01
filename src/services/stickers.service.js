@@ -6,9 +6,10 @@
 // Every value is a $1, $2... parameter. Column names only come from the fixed lists below.
 //
 // Status rules (STICKER_STATUSES):
-//   pending  -> approved   (admin gives a sticker number and an expiry date)
+//   pending  -> approved   (admin gives a sticker number and, optionally, an expiry date)
 //   pending  -> rejected   (admin gives a reason, shown to the applicant)
-//   approved / rejected never change again. A rejected vehicle can be applied for again.
+//   approved -> expired    (set by the database once expires_at passes; see expireStickers)
+//   Admins can't change a reviewed application. A rejected or expired vehicle can apply again.
 //
 // Ownership rule: students and faculty only see their OWN applications. Someone else's
 // application answers "not found" (404), so nobody can probe which IDs exist.
@@ -340,4 +341,24 @@ export async function sendExpirationReminders({ now = new Date(), targetMonths }
     sentCount: sent.length,
     sent,
   };
+}
+
+// Marks every approved sticker whose expires_at has passed as 'expired', using the database's
+// expire_stickers() function (schema.sql). Safe to run any time; returns how many changed.
+export async function expireStickers() {
+  const { rows } = await pool.query('SELECT expire_stickers() AS changed');
+  return rows[0].changed;
+}
+
+// Runs expireStickers now and then every intervalMs. A failure (for example the database is
+// briefly unreachable) is logged and retried next time; it never stops the server.
+// Returns a function that stops the job (used on shutdown).
+export function startStickerExpiryJob(intervalMs) {
+  const run = () => expireStickers()
+    .then((changed) => { if (changed > 0) console.log(`[stickers] Marked ${changed} sticker(s) as expired.`); })
+    .catch((err) => console.error('[stickers] Sticker expiry job failed:', err.message));
+  run();
+  const timer = setInterval(run, intervalMs);
+  timer.unref(); // don't keep the process alive just for this job
+  return () => clearInterval(timer);
 }

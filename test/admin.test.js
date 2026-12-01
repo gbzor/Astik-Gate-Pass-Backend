@@ -27,6 +27,7 @@ process.env.SEED_ADMIN_PASSWORD = 'Admin-Password-123!';
 const { createApp } = await import('../src/app.js');
 const { seed } = await import('../src/db/seed.js');
 const { pool } = await import('../src/db/index.js');
+const { expireStickers } = await import('../src/services/stickers.service.js');
 
 let server;
 let base;
@@ -141,7 +142,7 @@ test('dashboard: counts users, vehicles, stickers and parking', async () => {
     total: 3, active: 2, deactivated: 1, byType: { car: 1, motorcycle: 1, tricycle: 0, van: 1, other: 0 }, newRecently: 3,
   });
   assert.deepEqual(s.stickerApplications, {
-    total: 2, byStatus: { pending: 0, approved: 1, rejected: 1 }, validStickers: 1, expiringSoon: 1, expiredStickers: 0,
+    total: 2, byStatus: { pending: 0, approved: 1, rejected: 1, expired: 0 }, validStickers: 1, expiringSoon: 1, expiredStickers: 0,
   });
   assert.deepEqual(s.parking, { activeAreas: 1, totalCapacity: 40, currentlyParked: 1, availableSlots: 39 });
   assert.deepEqual(s.settings, { newWithinDays: 7, expiringWithinDays: 30 });
@@ -225,4 +226,29 @@ test('admin lists: from/to filters by creation date', async () => {
     assert.equal((await admin(`${path}?from=${dayFromToday(1)}`)).body.pagination.total, 0, path);
     assert.equal((await admin(`${path}?from=${dayFromToday(1)}&to=${dayFromToday(0)}`)).status, 400, path);
   }
+});
+
+// Last test: it changes Ana's sticker, so the counts above would no longer match.
+test('dashboard: a lapsed sticker counts as expired before and after the expiry job runs', async () => {
+  // Make Ana's approved sticker lapse yesterday (created two days ago so the dates stay valid).
+  await pool.query(
+    "UPDATE campus_stickers SET created_at = now() - interval '2 days', expires_at = now() - interval '1 day' WHERE id = $1",
+    [app.ana],
+  );
+  const lapsed = (await admin('/admin/dashboard')).body.stats.stickerApplications;
+  assert.equal(lapsed.byStatus.approved, 1); // the job hasn't run yet
+  assert.equal(lapsed.validStickers, 0);
+  assert.equal(lapsed.expiringSoon, 0);
+  assert.equal(lapsed.expiredStickers, 1);
+
+  assert.equal(await expireStickers(), 1);
+  assert.equal(await expireStickers(), 0); // safe to repeat
+  const expired = (await admin('/admin/dashboard')).body.stats.stickerApplications;
+  assert.deepEqual(expired.byStatus, { pending: 0, approved: 0, rejected: 1, expired: 1 });
+  assert.equal(expired.expiredStickers, 1);
+  assert.equal(expired.validStickers, 0);
+
+  const filtered = await admin('/sticker-applications?status=expired');
+  assert.equal(filtered.status, 200);
+  assert.deepEqual(filtered.body.applications.map((a) => a.id), [app.ana]);
 });

@@ -360,3 +360,32 @@ test('the admin dashboard parking counts match the parking APIs', async () => {
   const current = await call('GET', '/parking/current', { cookie: session.admin });
   assert.equal(dash.body.stats.parking.currentlyParked, current.body.pagination.total);
 });
+
+test('a parking area description is optional, trimmed, editable and removable', async () => {
+  const lib = await call('GET', `/parking/areas/${area.small}`, { cookie: session.ana });
+  assert.equal(lib.body.area.description, null); // none given when it was created
+
+  const withText = await call('POST', '/parking/areas', {
+    cookie: session.admin,
+    body: { name: 'Gym Lot', latitude: 1, longitude: 1, capacity: 5, description: '  Behind the gym,\n2 levels  ' },
+  });
+  assert.equal(withText.status, 201, JSON.stringify(withText.body));
+  assert.equal(withText.body.area.description, 'Behind the gym,\n2 levels');
+  const id = withText.body.area.id;
+
+  const edited = await call('PATCH', `/parking/areas/${id}`, { cookie: session.admin, body: { description: 'Near gate 2' } });
+  assert.equal(edited.status, 200);
+  assert.equal(edited.body.area.description, 'Near gate 2');
+  assert.equal(edited.body.area.name, 'Gym Lot'); // other fields untouched
+
+  for (const empty of ['   ', null]) {
+    const cleared = await call('PATCH', `/parking/areas/${id}`, { cookie: session.admin, body: { description: empty } });
+    assert.equal(cleared.status, 200);
+    assert.equal(cleared.body.area.description, null);
+  }
+
+  for (const description of ['x'.repeat(501), 'bad\u0000text', 42]) {
+    const res = await call('PATCH', `/parking/areas/${id}`, { cookie: session.admin, body: { description } });
+    assert.equal(res.status, 400, JSON.stringify(description));
+  }
+});
