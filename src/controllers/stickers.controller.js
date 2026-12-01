@@ -27,6 +27,20 @@ export async function getOne(req, res) {
   res.json({ application });
 }
 
+// GET /api/sticker-applications/:id/qr (admin, or the applicant): PNG image of the sticker's QR code.
+// The file name only uses the sticker number, which is letters, numbers and hyphens (validated).
+export async function qr(req, res) {
+  const { png, stickerNumber } = await stickersService.stickerQrPng(req.user, req.params.id);
+  res.set({
+    'Content-Type': 'image/png',
+    'Content-Disposition': `inline; filename="sticker-${stickerNumber}.png"`,
+    'Cache-Control': 'private, no-store',
+  });
+  // A PNG Buffer made by the qrcode library (never HTML), sent as image/png with helmet's
+  // X-Content-Type-Options: nosniff, so a browser can't treat it as a page.
+  res.send(png); // nosemgrep: javascript.express.security.audit.xss.direct-response-write.direct-response-write
+}
+
 // PATCH /api/sticker-applications/:id/approve (admin)
 export async function approve(req, res) {
   const application = await stickersService.approveApplication(req.user, req.params.id, req.body);

@@ -25,7 +25,7 @@ export const submitApplicationSchema = z.object({
 });
 
 // Printed on the physical sticker, e.g. "2026-0001" or "FAC-0042". Stored in capitals.
-const stickerNumber = z.string().trim().toUpperCase()
+export const stickerNumber = z.string().trim().toUpperCase()
   .min(1, 'Enter the sticker number.')
   .max(STICKER_NUMBER_MAX_LENGTH, `Use ${STICKER_NUMBER_MAX_LENGTH} characters or fewer.`)
   .regex(STICKER_NUMBER_PATTERN, 'Use letters, numbers and hyphens only.')

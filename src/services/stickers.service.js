@@ -19,9 +19,12 @@ import {
   PG_ERROR,
   ROLE,
   STICKER_SORT_FIELDS,
+  STICKER_QR,
+  STICKER_QR_PREFIX,
   STICKER_STATUS,
   STICKER_VALIDITY_YEARS,
 } from '../config/constants.js';
+import QRCode from 'qrcode';
 import { pool } from '../db/index.js';
 import { HttpError } from '../utils/httpError.js';
 import { likePattern, sortColumns } from '../utils/sql.js';
@@ -240,6 +243,23 @@ export async function listApplications({
 // GET /api/sticker-applications/:id: the applicant, or an admin.
 export async function getApplication(actor, id) {
   return toApplication(await findAccessible(actor, id), { forAdmin: isAdmin(actor) });
+}
+
+// GET /api/sticker-applications/:id/qr: the sticker's QR code as a PNG image, for printing on
+// the sticker and scanning at the gate. Admins, or the applicant for their own sticker.
+// The code holds only STICKER_QR_PREFIX + the sticker number (no personal data).
+export async function stickerQrPng(actor, id) {
+  const row = await findAccessible(actor, id);
+  if (row.status !== STICKER_STATUS.APPROVED || row.expires_at <= new Date()) {
+    throw new HttpError(409, 'Only an approved, unexpired sticker has a QR code.');
+  }
+  const png = await QRCode.toBuffer(`${STICKER_QR_PREFIX}${row.sticker_number}`, {
+    type: 'png',
+    width: STICKER_QR.widthPx,
+    margin: STICKER_QR.margin,
+    errorCorrectionLevel: STICKER_QR.errorCorrectionLevel,
+  });
+  return { png, stickerNumber: row.sticker_number };
 }
 
 // Shared by approve and reject. The UPDATE only matches a PENDING application, so if two
