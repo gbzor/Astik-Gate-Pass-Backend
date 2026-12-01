@@ -65,15 +65,16 @@ async function vehicleCounts() {
 async function stickerCounts() {
   const [byStatus, validity] = await Promise.all([
     pool.query('SELECT status, count(*)::int AS n FROM campus_stickers GROUP BY status'),
-    // An approved sticker is "valid" until expires_at; after that it counts as expired, even
-    // if no job has changed its status yet.
+    // An approved sticker is "valid" until expires_at. Expired = marked 'expired' by the
+    // database, or approved but past expires_at (the scheduled job hasn't run yet).
     pool.query(
-      `SELECT count(*) FILTER (WHERE expires_at > now())::int AS valid,
-              count(*) FILTER (WHERE expires_at > now()
-                               AND expires_at <= now() + $2::int * interval '1 day')::int AS expiring_soon,
-              count(*) FILTER (WHERE expires_at <= now())::int AS expired
-         FROM campus_stickers WHERE status = $1`,
-      [STICKER_STATUS.APPROVED, DASHBOARD_EXPIRING_WITHIN_DAYS],
+      `SELECT count(*) FILTER (WHERE status = $1 AND expires_at > now())::int AS valid,
+              count(*) FILTER (WHERE status = $1 AND expires_at > now()
+                               AND expires_at <= now() + $3::int * interval '1 day')::int AS expiring_soon,
+              count(*) FILTER (WHERE status = $2
+                               OR (status = $1 AND expires_at <= now()))::int AS expired
+         FROM campus_stickers WHERE status IN ($1, $2)`,
+      [STICKER_STATUS.APPROVED, STICKER_STATUS.EXPIRED, DASHBOARD_EXPIRING_WITHIN_DAYS],
     ),
   ]);
   const counts = zeroCounts(STICKER_STATUSES);

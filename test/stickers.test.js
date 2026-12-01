@@ -192,10 +192,11 @@ test('students and faculty cannot approve or reject', async () => {
   assert.equal((await call('PATCH', `/sticker-applications/${app.ben}/reject`, { cookie: session.prof, body: { reason: 'No.' } })).status, 403);
 });
 
-test('approval needs a sticker number and a future expiry date', async () => {
+test('approval needs a sticker number; an expiry date is optional but must be in the future', async () => {
   const res = await call('PATCH', `/sticker-applications/${app.ana}/approve`, { cookie: session.admin, body: {} });
   assert.equal(res.status, 400);
-  assert.deepEqual(res.body.error.fields.map((f) => f.field).sort(), ['expiresAt', 'stickerNumber']);
+  // expiresAt may be left out (it then defaults to STICKER_VALIDITY_YEARS from approval).
+  assert.deepEqual(res.body.error.fields.map((f) => f.field), ['stickerNumber']);
   const past = await call('PATCH', `/sticker-applications/${app.ana}/approve`, {
     cookie: session.admin, body: { stickerNumber: 'S-1', expiresAt: '2020-01-01' },
   });

@@ -253,7 +253,7 @@ Applies for a sticker for one of **your own active** vehicles. The applicant alw
 → `409` if the vehicle already has a pending or approved application, or is deactivated.
 
 ### `GET /sticker-applications/mine` 🔒 student, faculty
-Your own applications, newest first (up to 100). Optional filter: `status` (`pending`, `approved`, `rejected`).
+Your own applications, newest first (up to 100). Optional filter: `status` (`pending`, `approved`, `rejected`, `expired`).
 ```
 GET /sticker-applications/mine?status=pending
 ```
@@ -284,7 +284,11 @@ Approves a **pending** application and issues the sticker.
   If omitted, defaults to **exactly 2 years** upon approval.
 
 → `200 { "application": { ...application } }` with `status: "approved"`
-→ `409` if it was already approved or rejected, the sticker number is taken, or the vehicle was deactivated.
+→ `409` if it was already reviewed (approved, rejected or expired), the sticker number is taken, or the vehicle was deactivated.
+
+> **Expiry:** an approved sticker becomes `status: "expired"` once `expiresAt` passes. The server checks at
+> start-up and every hour, and the database also does it right before the vehicle applies again, so the
+> owner can reapply straight away. Admins never set `expired` themselves.
 
 ### `PATCH /sticker-applications/:id/reject` 🔒 admin
 Rejects a **pending** application. The reason is shown to the applicant, so write it for them.
@@ -354,7 +358,7 @@ Every count the dashboard cards need, in one call. Every key is always present (
       "byType": { "car": 90, "motorcycle": 45, "tricycle": 0, "van": 4, "other": 1 }
     },
     "stickerApplications": {
-      "total": 130, "byStatus": { "pending": 12, "approved": 110, "rejected": 8 },
+      "total": 130, "byStatus": { "pending": 12, "approved": 104, "rejected": 8, "expired": 6 },
       "validStickers": 104, "expiringSoon": 7, "expiredStickers": 6
     },
     "parking": { "activeAreas": 3, "totalCapacity": 250, "currentlyParked": 87, "availableSlots": 163 },
@@ -365,7 +369,8 @@ Every count the dashboard cards need, in one call. Every key is always present (
 ```
 - `newRecently`: created in the last `settings.newWithinDays` days.
 - `validStickers`: approved and not yet expired. `expiringSoon`: valid, but runs out within
-  `settings.expiringWithinDays` days. `expiredStickers`: approved, but the expiry date has passed.
+  `settings.expiringWithinDays` days. `expiredStickers`: status `expired`, plus any approved sticker whose expiry date has passed but
+  that the hourly check hasn't marked yet.
 
 ### `GET /admin/activities` 🔒 admin
 Recent activity feed, newest first. Filters: `type`, `from`, `to`. Paging: `page`, `limit` (as in other lists).
@@ -421,16 +426,20 @@ Other filters: `q` (area name). Sort: `name` (default, A to Z), `capacity`, `cre
 
 #### `POST /parking/areas` 🔒 admin
 ```json
-{ "name": "Main Gate Lot", "latitude": 13.6295, "longitude": 123.1945, "capacity": 120 }
+{ "name": "Main Gate Lot", "latitude": 13.6295, "longitude": 123.1945, "capacity": 120,
+  "description": "Next to the library, 2 levels" }
 ```
 - `name`: up to 80 characters, unique ignoring case (`main gate lot` = `Main Gate Lot`).
 - `latitude` −90 to 90 and `longitude` −180 to 180, as **numbers**, rounded to 6 decimals.
 - `capacity`: whole number, 1 to 5000.
+- `description` (optional): up to 500 characters, e.g. `"Next to the library, 2 levels"`. Line breaks are
+  allowed. Empty text or `null` means no description.
 
 → `201 { "area": { ...area } }` → `409` if the name is taken.
 
 #### `PATCH /parking/areas/:id` 🔒 admin
-Send only the fields that change (`name`, `latitude`, `longitude`, `capacity`).
+Send only the fields that change (`name`, `latitude`, `longitude`, `capacity`, `description`).
+Send `"description": null` (or `""`) to remove the description.
 → `200 { "area": { ...area } }`
 → `409` if the name is taken, or the new capacity is lower than the vehicles parked there now.
 
@@ -441,12 +450,12 @@ No body. A deactivated area is hidden from students and faculty and refuses new 
 #### The `area` object
 ```json
 {
-  "id": "…uuid", "name": "Main Gate Lot", "latitude": 13.6295, "longitude": 123.1945,
+  "id": "…uuid", "name": "Main Gate Lot", "description": "Next to the library, 2 levels", "latitude": 13.6295, "longitude": 123.1945,
   "capacity": 120, "occupied": 87, "available": 33, "isActive": true,
   "createdAt": "2026-11-27T…", "updatedAt": "2026-11-27T…"
 }
 ```
-> Parking areas don't have a `description` yet: the database has no column for it. It will be added later.
+- `description` is `null` when the area has none. Show it as **text** (`textContent`), never as HTML.
 
 ### Entry and exit (gate)
 

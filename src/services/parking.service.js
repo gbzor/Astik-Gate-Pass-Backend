@@ -62,7 +62,7 @@ function paramList() {
 
 // Each area with how many vehicles are inside it right now.
 const SELECT_AREA = `
-  SELECT a.id, a.name, a.latitude, a.longitude, a.capacity, a.is_active, a.created_at, a.updated_at,
+  SELECT a.id, a.name, a.description, a.latitude, a.longitude, a.capacity, a.is_active, a.created_at, a.updated_at,
          (SELECT count(*)::int FROM parking_records r
            WHERE r.parking_area_id = a.id AND r.exited_at IS NULL) AS occupied
     FROM parking_areas a`;
@@ -73,6 +73,7 @@ const AREA_UPDATABLE = {
   latitude: 'latitude',
   longitude: 'longitude',
   capacity: 'capacity',
+  description: 'description',
 };
 
 const AREA_SORTABLE = sortColumns(PARKING_AREA_SORT_FIELDS, {
@@ -88,6 +89,8 @@ function toArea(row) {
   return {
     id: row.id,
     name: row.name,
+    // Optional text about the area; null when there is none.
+    description: row.description,
     latitude: Number(row.latitude),
     longitude: Number(row.longitude),
     capacity: row.capacity,
@@ -131,13 +134,13 @@ export async function getArea(actor, id) {
 }
 
 // POST /api/parking/areas (admin)
-export async function createArea({ name, latitude, longitude, capacity }) {
+export async function createArea({ name, latitude, longitude, capacity, description = null }) {
   let id;
   try {
     const { rows } = await pool.query(
-      `INSERT INTO parking_areas (name, latitude, longitude, capacity)
-       VALUES ($1, $2, $3, $4) RETURNING id`,
-      [name, latitude, longitude, capacity],
+      `INSERT INTO parking_areas (name, latitude, longitude, capacity, description)
+       VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+      [name, latitude, longitude, capacity, description],
     );
     id = rows[0].id;
   } catch (err) {
