@@ -362,6 +362,14 @@ export const SMS_MAX_LENGTH = 160;
 // Philippine mobile number format (E.164, schema.sql: VARCHAR(13)).
 export const PH_MOBILE_PATTERN = /^\+639\d{9}$/;
 
+// How an email was handled: printed to the server console (no SMTP_HOST set, free local
+// development) or sent through the SMTP server in .env.
+export const EMAIL_MODE = Object.freeze({ CONSOLE: 'console', SMTP: 'smtp' });
+
+// Longest wait for an SMS provider (Twilio, Android gateway) or the SMTP server before giving up,
+// so a slow provider can never hold up a request such as POST /sticker-applications/reminders.
+export const NOTIFICATION_TIMEOUT_MS = 10 * 1000;
+
 // Renewal notification intervals: reminders sent at 3 months and 1 month before expiry.
 export const STICKER_RENEWAL_REMINDER_MONTHS = Object.freeze([3, 1]);
 
