@@ -224,6 +224,20 @@ test('parking_areas: name is unique ignoring case; capacity and coordinates are 
   await refuses(CHECK, "INSERT INTO parking_areas (name, latitude, longitude, capacity) VALUES ('   ', 1, 1, 5)");
 });
 
+test('parking_areas: description is optional, never blank, and at most 500 characters', async () => {
+  const insert = (name, description) => pool.query(
+    'INSERT INTO parking_areas (name, latitude, longitude, capacity, description) VALUES ($1, 13.62, 123.18, 5, $2) RETURNING description',
+    [name, description],
+  );
+  assert.equal((await insert('Described Lot A', null)).rows[0].description, null); // optional
+  assert.equal((await insert('Described Lot B', 'x'.repeat(500))).rows[0].description.length, 500); // exactly the limit
+  await refuses(CHECK, 'INSERT INTO parking_areas (name, latitude, longitude, capacity, description) VALUES ($1, 1, 1, 5, $2)',
+    ['Blank Lot', '   '], 'parking_areas_description_check');
+  await refuses('22001', 'INSERT INTO parking_areas (name, latitude, longitude, capacity, description) VALUES ($1, 1, 1, 5, $2)',
+    ['Long Lot', 'x'.repeat(501)]); // 501 characters: value too long
+  await refuses(CHECK, "UPDATE parking_areas SET description = '' WHERE name = 'Described Lot A'");
+});
+
 // -------------------------------------------------------- parking_records
 test('parking_records (to users, vehicles, areas): all three must exist and match', async () => {
   const insert = (userId, vehicleId, areaId) => pool.query(

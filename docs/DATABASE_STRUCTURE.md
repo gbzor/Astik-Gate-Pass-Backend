@@ -32,7 +32,7 @@ erDiagram
 | `campus_stickers` | Sticker applications and the issued stickers | statuses `pending`, `approved`, `rejected`, `expired`; one pending or approved per vehicle; approved needs a number and expiry; rejected needs a reason |
 | `sticker_application_history` | Insert-only audit trail of status changes | filled by triggers; updates and deletes are refused |
 | `sticker_number_counters` | Yearly counter behind automatic numbers like `2026-0001` | locked while counting, so numbers never repeat |
-| `parking_areas` | Parking lots with location and capacity | name unique ignoring case; capacity above 0; valid latitude and longitude |
+| `parking_areas` | Parking lots with location, capacity and an optional description | name unique ignoring case; capacity above 0; valid latitude and longitude; description (up to 500 characters) can be empty but never blank |
 | `parking_records` | Each time a vehicle enters and leaves an area | `exited_at` empty means still parked; one open record per vehicle; user must own the vehicle; a sticker must belong to that vehicle |
 
 ## How the relationships protect the data
