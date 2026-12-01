@@ -1,5 +1,5 @@
 // Run with: npm test
-// Tests for the SMS service in development (console) mode.
+// Tests for the SMS service in development (console) mode and validation/failure cases.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -25,13 +25,15 @@ test('sendSms in console mode validates +639XXXXXXXXX format', async () => {
   assert.equal(valid.success, true);
   assert.equal(valid.mode, 'console');
 
-  // Invalid format (missing +63, or 09... format)
-  const invalid = await sendSms({
-    to: '09171234567',
-    message: 'Test',
-  });
-  assert.equal(invalid.success, false);
-  assert.equal(invalid.error, 'Invalid phone format');
+  // Invalid formats (09... local, wrong country code, wrong digit count)
+  for (const badPhone of ['09171234567', '+638171234567', '+63917123456', '+6391712345678', '+14155552671']) {
+    const invalid = await sendSms({
+      to: badPhone,
+      message: 'Test',
+    });
+    assert.equal(invalid.success, false, badPhone);
+    assert.equal(invalid.error, 'Invalid phone format', badPhone);
+  }
 });
 
 test('sendSms skips gracefully when recipient phone is missing', async () => {

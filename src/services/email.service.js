@@ -1,7 +1,7 @@
 // Sends emails using Nodemailer via SMTP (e.g. Brevo or Gmail App Password).
 // If SMTP_HOST is empty, it logs delivery info to the console for free local development.
 import nodemailer from 'nodemailer';
-import { SMS_PROVIDER } from '../config/constants.js';
+import { EMAIL_MAX_LENGTH, EMAIL_PATTERN, SMS_PROVIDER } from '../config/constants.js';
 import { env } from '../config/env.js';
 
 let transporter = null;
@@ -40,7 +40,13 @@ export async function sendEmail({ to, subject, text, html }) {
     return { success: false, error: 'Recipient email missing' };
   }
 
-  const maskedRecipient = maskEmail(to);
+  const normalizedTo = typeof to === 'string' ? to.trim() : '';
+  if (!normalizedTo || normalizedTo.length > EMAIL_MAX_LENGTH || !EMAIL_PATTERN.test(normalizedTo)) {
+    console.warn(`[email] Skipped: invalid email format '${maskEmail(to)}'.`);
+    return { success: false, error: 'Invalid email format' };
+  }
+
+  const maskedRecipient = maskEmail(normalizedTo);
 
   // Free local development mode: logs to console if SMTP is not configured.
   // Privacy: only logs masked recipient, subject and length unless DEBUG_NOTIFICATIONS=true.
@@ -62,7 +68,7 @@ export async function sendEmail({ to, subject, text, html }) {
     const transport = getTransporter();
     const info = await transport.sendMail({
       from: env.smtp.from,
-      to,
+      to: normalizedTo,
       subject,
       text,
       html,

@@ -48,7 +48,7 @@ async function ensureDbTable() {
       CREATE INDEX IF NOT EXISTS idx_notif_hist_dedup ON notification_history(deduplication_key, created_at);
     `);
     dbInitialized = true;
-  } catch (err) {
+  } catch {
     // If table creation fails (e.g. read-only permissions or mock pool in tests), memory fallback is used.
   }
 }
@@ -82,7 +82,7 @@ async function persistRecord(record) {
         record.failedAt ?? null,
       ],
     );
-  } catch (err) {
+  } catch {
     // Database sync failure should never crash notification delivery; memoryHistory maintains state.
   }
 }
@@ -104,6 +104,14 @@ function findRecentDuplicate(deduplicationKey, windowMs = NOTIFICATION_DEDUP_WIN
   return null;
 }
 
+// Default provider router. Can be overridden in tests via the `deliver` option.
+async function defaultDeliver({ channel, recipient, subject, text, html }) {
+  if (channel === NOTIFICATION_CHANNEL.EMAIL) {
+    return sendEmail({ to: recipient, subject, text, html });
+  }
+  return sendSms({ to: recipient, message: text });
+}
+
 // Dispatches a notification with deduplication, status tracking, and exponential retry.
 export async function dispatchNotification({
   channel,
@@ -115,6 +123,7 @@ export async function dispatchNotification({
   deduplicationKey = null,
   maxRetries = NOTIFICATION_MAX_RETRIES,
   retryDelayMs = NOTIFICATION_RETRY_DELAY_MS,
+  deliver = defaultDeliver,
 }) {
   if (!recipient) {
     return { success: false, error: 'Recipient is required' };
@@ -157,12 +166,7 @@ export async function dispatchNotification({
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     record.attempts = attempt;
     try {
-      let res;
-      if (channel === NOTIFICATION_CHANNEL.EMAIL) {
-        res = await sendEmail({ to: recipient, subject, text, html });
-      } else {
-        res = await sendSms({ to: recipient, message: text });
-      }
+      const res = await deliver({ channel, recipient, subject, text, html, attempt });
 
       if (res && res.success) {
         record.status = NOTIFICATION_STATUS.SENT;
@@ -205,7 +209,9 @@ export async function dispatchNotification({
 }
 
 // Convenience wrapper for sending email through the centralized service.
-export async function dispatchEmail({ to, subject, text, html, deduplicationKey, metadata }) {
+export async function dispatchEmail({
+  to, subject, text, html, deduplicationKey, metadata, maxRetries, retryDelayMs, deliver,
+}) {
   return dispatchNotification({
     channel: NOTIFICATION_CHANNEL.EMAIL,
     recipient: to,
@@ -214,17 +220,25 @@ export async function dispatchEmail({ to, subject, text, html, deduplicationKey,
     html,
     deduplicationKey,
     metadata,
+    maxRetries,
+    retryDelayMs,
+    deliver,
   });
 }
 
 // Convenience wrapper for sending SMS through the centralized service.
-export async function dispatchSms({ to, message, deduplicationKey, metadata }) {
+export async function dispatchSms({
+  to, message, deduplicationKey, metadata, maxRetries, retryDelayMs, deliver,
+}) {
   return dispatchNotification({
     channel: NOTIFICATION_CHANNEL.SMS,
     recipient: to,
     text: message,
     deduplicationKey,
     metadata,
+    maxRetries,
+    retryDelayMs,
+    deliver,
   });
 }
 
@@ -265,7 +279,7 @@ export async function listNotifications({
       );
 
       return { notifications: rows, total, page: safePage, limit: safeLimit };
-    } catch (err) {
+    } catch {
       // Fallback to memory store below if DB query fails
     }
   }
@@ -310,7 +324,7 @@ export async function getNotificationById(id) {
         [id],
       );
       if (rows[0]) return rows[0];
-    } catch (err) {
+    } catch {
       // ignore
     }
   }
@@ -347,7 +361,7 @@ export async function getNotificationStats() {
 }
 
 // Retries a previously failed notification.
-export async function retryNotification(id) {
+export async function retryNotification(id, { deliver = defaultDeliver } = {}) {
   const record = await getNotificationById(id);
   if (record.status !== NOTIFICATION_STATUS.FAILED) {
     throw new HttpError(400, 'Only failed notifications can be retried.');
@@ -360,12 +374,12 @@ export async function retryNotification(id) {
 
   let lastError = null;
   try {
-    let res;
-    if (record.channel === NOTIFICATION_CHANNEL.EMAIL) {
-      res = await sendEmail({ to: record.recipient, subject: record.subject, text: record.message });
-    } else {
-      res = await sendSms({ to: record.recipient, message: record.message });
-    }
+    const res = await deliver({
+      channel: record.channel,
+      recipient: record.recipient,
+      subject: record.subject,
+      text: record.message,
+    });
 
     if (res && res.success) {
       record.status = NOTIFICATION_STATUS.SENT;

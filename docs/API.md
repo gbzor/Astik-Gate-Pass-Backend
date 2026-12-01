@@ -279,8 +279,9 @@ Approves a **pending** application and issues the sticker.
 { "stickerNumber": "2026-0001", "expiresAt": "2027-06-30" }
 ```
 - `stickerNumber`: 1–20 letters, numbers or hyphens, saved in capitals. Must be unique.
-- `expiresAt`: a date (`YYYY-MM-DD`, from `<input type="date">`), meaning the **end of that day, Philippine time**,
+- `expiresAt` (optional): a date (`YYYY-MM-DD`, from `<input type="date">`), meaning the **end of that day, Philippine time**,
   or a full ISO date-time with a time zone (`2027-06-30T17:00:00+08:00`). Must be in the future and at most 730 days away.
+  If omitted, defaults to **exactly 2 years** upon approval.
 
 → `200 { "application": { ...application } }` with `status: "approved"`
 → `409` if it was already approved or rejected, the sticker number is taken, or the vehicle was deactivated.
@@ -294,6 +295,15 @@ Rejects a **pending** application. The reason is shown to the applicant, so writ
 
 → `200 { "application": { ...application } }` with `status: "rejected"`
 → `409` if it was already approved or rejected.
+
+### `POST /sticker-applications/reminders` 🔒 admin
+Dispatches 3-month (~90 days) and 1-month (~30 days urgent) renewal reminder emails and SMS for approved stickers approaching expiration.
+```json
+{ "targetMonths": 3 }
+```
+- `targetMonths` (optional): filter reminders to only `3` or `1` month(s) remaining. Omit to process both windows.
+
+→ `200 { "result": { "processed": 12, "sentCount": 2, "sent": [{ "id": "…uuid", "stickerNumber": "2026-0001", "applicantId": "…uuid", "monthsRemaining": 3 }] } }`
 
 ### The `application` object
 ```json
@@ -502,6 +512,107 @@ Your own parking history. → `200 { "records": [ … ], "pagination": { … } }
 ```
 `durationMinutes` counts up to now while still parked. `sticker` is `null` only on old records saved
 without one. The owner's email is never included. Show names and plates as **text**, never as HTML.
+
+---
+
+## Notifications & Admin Announcements
+
+All notification routes require a signed-in **admin** (`401` if signed out, `403` for students and faculty).
+Automated notifications are also triggered on sticker submission, approval, rejection, and 3-month / 1-month expiration reminders.
+
+### `POST /notifications/announcements` 🔒 admin
+Sends an announcement over email and/or SMS to all active members, a specific role category (`student` or `faculty`), or selected users.
+```json
+{
+  "title": "Campus Gate 2 Maintenance",
+  "message": "Gate 2 will be closed on Saturday from 8:00 AM to 12:00 PM. Please use the Main Gate.",
+  "target": "student",
+  "channels": ["email", "sms"]
+}
+```
+To send to **selected users** only:
+```json
+{
+  "title": "Sticker Pickup Reminder",
+  "message": "Your campus sticker is ready at the Security Office.",
+  "target": "selected",
+  "userIds": ["11111111-1111-4111-8111-111111111111"],
+  "channels": ["email"]
+}
+```
+- `title`: 3–150 characters (no control characters).
+- `message`: 5–2000 characters (line breaks allowed).
+- `target`: `"all"` (default, active students & faculty), `"student"`, `"faculty"`, or `"selected"`.
+- `userIds`: required (1–100 valid UUIDs) when `target` is `"selected"`; must be omitted otherwise.
+- `channels`: array containing `"email"` and/or `"sms"` (defaults to both).
+
+→ `200`
+```json
+{
+  "announcement": {
+    "announcementId": "…uuid",
+    "target": "student",
+    "categoryLabel": "Student Announcement",
+    "channels": ["email", "sms"],
+    "totalRecipients": 120,
+    "byCategory": { "student": 120, "faculty": 0 },
+    "sentCount": 215,
+    "failedCount": 0,
+    "suppressedCount": 0,
+    "skippedSmsCount": 25,
+    "skippedUserIds": []
+  }
+}
+```
+→ `400` on invalid fields, missing `userIds` for `"selected"`, or passing `userIds` for role-wide targets.
+→ `404` if `target` is `"selected"` and none of the selected `userIds` match an active user.
+
+### `GET /notifications` 🔒 admin
+Lists tracked notification delivery history, newest first. Filters: `status` (`pending`, `sent`, `failed`), `channel` (`email`, `sms`), `recipient` (substring match). Paging: `page`, `limit`.
+```
+GET /notifications?status=failed&channel=sms&page=1&limit=20
+```
+→ `200 { "notifications": [ ...notification ], "pagination": { "page": 1, "limit": 20, "total": 3, "totalPages": 1 } }`
+
+### `GET /notifications/stats` 🔒 admin
+Returns delivery breakdown counts across statuses and channels.
+→ `200`
+```json
+{
+  "stats": {
+    "total": 48,
+    "byStatus": { "pending": 0, "sent": 45, "failed": 3 },
+    "byChannel": { "email": 30, "sms": 18 }
+  }
+}
+```
+
+### `GET /notifications/:id` 🔒 admin
+Returns a single notification history record by UUID.
+→ `200 { "notification": { ...notification } }` → `404` if not found.
+
+### `POST /notifications/:id/retry` 🔒 admin
+Retries delivery for a previously `failed` notification.
+→ `200 { "notification": { ...notification } }`
+→ `400` if the notification is not in `failed` status. → `404` if not found.
+
+#### The `notification` object
+```json
+{
+  "id": "…uuid",
+  "recipient": "juan@gbox.adnu.edu.ph",
+  "channel": "email",
+  "status": "sent",
+  "subject": "Astik Gate Pass: Sticker Application Approved",
+  "message": "…",
+  "deduplicationKey": "sticker-approved:5d2e…:email",
+  "attempts": 1,
+  "error": null,
+  "createdAt": "2026-11-27T01:00:00.000Z",
+  "sentAt": "2026-11-27T01:00:01.000Z",
+  "failedAt": null
+}
+```
 
 ---
 
