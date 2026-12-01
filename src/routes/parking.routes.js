@@ -23,6 +23,11 @@ const anyone = [requireAuth, requireRole(...ROLES)];
 const admin = [requireAuth, requireRole(ROLE.ADMIN)];
 const recorder = [requireAuth, requireRole(...PARKING_RECORDER_ROLES)];
 
+// Campus map: settings, sections with live counts and gates, plus the live update stream.
+// Counts only (no plates or names), so every signed-in role may see them.
+router.get('/map', ...anyone, parkingCtrl.map);
+router.get('/live', ...anyone, parkingCtrl.live);
+
 // Areas: everyone can view (for the map and availability); only admins manage them.
 router.get('/areas', ...anyone, validateQuery(listAreasQuery), parkingCtrl.listAreas);
 router.get('/areas/:id', ...anyone, validateParams(idParams), parkingCtrl.getArea);

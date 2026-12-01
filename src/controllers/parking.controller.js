@@ -1,7 +1,22 @@
 // Parking request handlers. HTTP only: read the request, call the service, send the response.
 // All rules (stickers, capacity, ownership) and database access live in services/parking.service.js.
 import * as parkingService from '../services/parking.service.js';
+import * as parkingLive from '../services/parkingLive.service.js';
+import * as parkingMap from '../services/parkingMap.service.js';
 import { pageInfo } from '../utils/present.js';
+
+// ─── Campus map ─────────────────────────────────────────────────────────────────
+
+// GET /api/parking/map (any signed-in user): map settings, sections with live counts, gates.
+export async function map(req, res) {
+  res.set('Cache-Control', 'private, no-store');
+  res.json(await parkingMap.getMap());
+}
+
+// GET /api/parking/live (any signed-in user): Server-Sent Events stream of section counts.
+export async function live(req, res) {
+  await parkingLive.openStream(req, res);
+}
 
 // ─── Areas ──────────────────────────────────────────────────────────────────────
 

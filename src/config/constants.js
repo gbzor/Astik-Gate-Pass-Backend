@@ -138,6 +138,126 @@ export const PARKING_RECORD_SORT_DEFAULT = 'enteredAt';
 export const PARKING_AREA_SORT_FIELDS = Object.freeze(['name', 'capacity', 'createdAt']);
 export const PARKING_AREA_SORT_DEFAULT = 'name';
 
+// ─── Campus parking map (Ateneo de Naga University) ─────────────────────────────
+// Served to the frontend by GET /api/parking/map. The frontend draws it with MapLibre GL JS and
+// OpenFreeMap tiles: free, open source, no API key and no billing account (Google Maps needs one).
+// Coordinates are [longitude, latitude] (GeoJSON order). Campus outline and gates come from
+// OpenStreetMap (© OpenStreetMap contributors, ODbL); section shapes were drawn by the team.
+
+// Map tiles and the credit that must stay visible on the map (OpenFreeMap / OpenStreetMap terms).
+export const MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
+export const MAP_ATTRIBUTION = '© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors';
+
+// Locks the map to the campus: it can't be dragged outside LOCK_BOUNDS or zoomed out past
+// MIN_ZOOM, and rotating/tilting is off. LOCK_BOUNDS is the campus plus a small margin so the
+// parts of section B on the road just outside the mapped campus edge stay visible.
+export const CAMPUS_MAP = Object.freeze({
+  name: 'Ateneo de Naga University',
+  center: Object.freeze([123.18456, 13.63095]),
+  fitBounds: Object.freeze([Object.freeze([123.18308, 13.62913]), Object.freeze([123.18604, 13.63277])]),
+  lockBounds: Object.freeze([Object.freeze([123.1822, 13.6283]), Object.freeze([123.1869, 13.6336])]),
+  minZoom: 16.5,
+  maxZoom: 20,
+  allowRotation: false,
+  // OpenStreetMap way 222268858 (the campus outline).
+  boundary: Object.freeze([
+    [123.18604, 13.631261], [123.185113, 13.63167], [123.185366, 13.632394], [123.184223, 13.632772],
+    [123.18405, 13.632237], [123.18389, 13.632281], [123.183788, 13.632004], [123.183526, 13.631636],
+    [123.183479, 13.631493], [123.183476, 13.631215], [123.183086, 13.630413], [123.183078, 13.630375],
+    [123.183121, 13.63011], [123.183078, 13.629782], [123.183086, 13.629744], [123.18311, 13.62972],
+    [123.183379, 13.629645], [123.183906, 13.629515], [123.184327, 13.629418], [123.18458, 13.629346],
+    [123.18493, 13.629192], [123.185062, 13.629134], [123.185148, 13.62929], [123.185111, 13.629315],
+    [123.185203, 13.629516], [123.185176, 13.62953], [123.185283, 13.629765], [123.185305, 13.629755],
+    [123.185572, 13.630315], [123.185598, 13.630304], [123.18604, 13.631261],
+  ].map((p) => Object.freeze(p))),
+});
+
+// Parking sections. A parking area belongs to the section whose shape contains the area's
+// latitude/longitude (worked out by the API, no database column needed). allowedRoles is
+// ENFORCED at entry: a vehicle whose owner has another role is refused (403).
+// labelAt is a point inside the shape: where the map puts the label, and a good spot for the
+// section's sample parking area. Capacities come from the parking areas inside each section.
+const ring = (points) => Object.freeze(points.map((p) => Object.freeze(p)));
+export const PARKING_SECTIONS = Object.freeze([
+  Object.freeze({
+    code: 'A',
+    name: 'Section A',
+    description: 'Road strip south of the Alingal Building',
+    allowedRoles: Object.freeze([ROLE.FACULTY]),
+    labelAt: Object.freeze([123.18411, 13.6315]),
+    boundary: ring([[123.184006, 13.631645], [123.184282, 13.631519], [123.184225, 13.631376],
+      [123.183932, 13.631477], [123.184006, 13.631645]]),
+  }),
+  Object.freeze({
+    code: 'B',
+    name: 'Section B',
+    description: 'West road beside the soccer field and the road between the field and Alingal',
+    allowedRoles: Object.freeze([ROLE.STUDENT]),
+    labelAt: Object.freeze([123.18452, 13.63174]),
+    boundary: ring([[123.1841, 13.63274], [123.1843, 13.63266], [123.18406, 13.63201], [123.18505, 13.63166],
+      [123.185, 13.63147], [123.18394, 13.63183], [123.18383, 13.63195], [123.1841, 13.63274]]),
+  }),
+  Object.freeze({
+    code: 'C',
+    name: 'Section C',
+    description: 'Parking lot and curved road beside Coko Cafe',
+    allowedRoles: Object.freeze([ROLE.STUDENT]),
+    labelAt: Object.freeze([123.18525, 13.6313]),
+    boundary: ring([[123.185103, 13.631464], [123.185437, 13.631286], [123.185442, 13.631193],
+      [123.18534, 13.630924], [123.185282, 13.630945], [123.18531, 13.631165], [123.185224, 13.631231],
+      [123.185046, 13.631316], [123.185103, 13.631464]]),
+  }),
+  Object.freeze({
+    code: 'D',
+    name: 'Section D',
+    description: 'Parking lot by the Dolan, Phelan and Engineering buildings',
+    allowedRoles: Object.freeze([ROLE.STUDENT]),
+    labelAt: Object.freeze([123.18412, 13.6299]),
+    boundary: ring([[123.183835, 13.629908], [123.183921, 13.630098], [123.184404, 13.629883],
+      [123.184339, 13.629742], [123.183835, 13.629908]]),
+  }),
+  Object.freeze({
+    code: 'E',
+    name: 'Section E',
+    description: 'East road strip by the main gate',
+    allowedRoles: Object.freeze([ROLE.FACULTY]),
+    labelAt: Object.freeze([123.185121, 13.630408]),
+    boundary: ring([[123.185172, 13.63069], [123.185325, 13.63069], [123.185055, 13.6301],
+      [123.184932, 13.630153], [123.185172, 13.63069]]),
+  }),
+]);
+
+// How full a section looks on the map. ALMOST_FULL from this share of spaces taken.
+// CLOSED = the section has no active parking area.
+export const PARKING_SECTION_STATUS = Object.freeze({
+  AVAILABLE: 'available', ALMOST_FULL: 'almost_full', FULL: 'full', CLOSED: 'closed',
+});
+export const PARKING_SECTION_STATUSES = Object.freeze(Object.values(PARKING_SECTION_STATUS));
+export const PARKING_SECTION_ALMOST_FULL_RATIO = 0.8;
+
+// Campus gates, each with a guard (OpenStreetMap "Guard House" buildings).
+export const CAMPUS_GATES = Object.freeze([
+  Object.freeze({ code: '1', name: 'Gate 1 (Main Gate)', street: 'Pedro Santos Street / Ateneo Avenue', location: Object.freeze([123.185542, 13.630218]) }),
+  Object.freeze({ code: '2', name: 'Gate 2', street: 'Santa Cruz Street', location: Object.freeze([123.183422, 13.629732]) }),
+  Object.freeze({ code: '3', name: 'Gate 3', street: 'Queborac Street', location: Object.freeze([123.184557, 13.632596]) }),
+]);
+
+// Live map updates (GET /api/parking/live, Server-Sent Events). One open connection per map
+// instead of repeated requests, so shared campus Wi-Fi never hits the API rate limit.
+export const PARKING_LIVE = Object.freeze({
+  heartbeatMs: 25 * 1000, // keeps proxies from closing a quiet connection
+  maxStreamMs: 15 * 60 * 1000, // then the browser reconnects and the session is checked again
+  retryMs: 5 * 1000, // how long the browser waits before reconnecting
+  debounceMs: 250, // several entries in a burst are sent as one update
+  maxConnections: 1000, // whole server
+  maxConnectionsPerUser: 3, // e.g. a phone and two browser tabs
+});
+
+// Sticker QR code (printed on the sticker, scanned by the guard at the gate). It holds only this
+// prefix and the sticker number: no names, plates or other personal data.
+export const STICKER_QR_PREFIX = 'ASTIK-STICKER:';
+export const STICKER_QR = Object.freeze({ widthPx: 512, margin: 2, errorCorrectionLevel: 'M' });
+
 // ─── Lists, search and sorting ──────────────────────────────────────────────────
 
 // Record lists: default and largest page size (stops one request from dumping every row).

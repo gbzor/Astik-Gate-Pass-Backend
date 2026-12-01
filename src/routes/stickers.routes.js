@@ -27,6 +27,8 @@ router.post('/reminders', ...admin, validateBody(triggerRemindersSchema), sticke
 
 router.get('/', ...admin, validateQuery(listApplicationsQuery), stickersCtrl.list);
 router.get('/:id', requireAuth, requireRole(...ROLES), validateParams(idParams), stickersCtrl.getOne);
+// QR code for printing on the sticker (admins, or the applicant for their own approved sticker).
+router.get('/:id/qr', requireAuth, requireRole(...ROLES), validateParams(idParams), stickersCtrl.qr);
 router.patch('/:id/approve', ...admin, validateParams(idParams), validateBody(approveApplicationSchema), stickersCtrl.approve);
 router.patch('/:id/reject', ...admin, validateParams(idParams), validateBody(rejectApplicationSchema), stickersCtrl.reject);
 

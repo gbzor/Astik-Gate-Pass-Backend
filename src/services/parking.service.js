@@ -9,6 +9,9 @@
 //   - Only PARKING_RECORDER_ROLES (admins for now) record entries and exits (checked in the routes).
 //   - A vehicle may only enter with a VALID campus sticker: approved and not yet expired.
 //   - One open record per vehicle (it can't be parked twice), and an area never goes over capacity.
+//   - An area inside a parking section only takes vehicles whose owner's role the section allows
+//     (sections A and E: faculty only). See PARKING_SECTIONS in config/constants.js.
+//   - After every change that moves the counts, open live maps are updated (parkingLive.service.js).
 //   - Students and faculty only ever see their OWN records. Someone else's record, vehicle or
 //     history answers "not found" (404), so nobody can probe which IDs exist.
 import {
@@ -22,7 +25,9 @@ import {
 } from '../config/constants.js';
 import { pool } from '../db/index.js';
 import { HttpError } from '../utils/httpError.js';
+import { sectionAt } from '../utils/geo.js';
 import { likePattern, sortColumns } from '../utils/sql.js';
+import { notifyParkingChanged } from './parkingLive.service.js';
 
 const AREA_NOT_FOUND = 'Parking area not found.';
 const DUPLICATE_AREA = 'A parking area with this name already exists.';
@@ -82,6 +87,8 @@ const AREA_SORTABLE = sortColumns(PARKING_AREA_SORT_FIELDS, {
   createdAt: 'a.created_at',
 });
 
+const toSectionRef = (section) => (section ? { code: section.code, name: section.name, allowedRoles: section.allowedRoles } : null);
+
 // Database row (snake_case) -> API object (camelCase). NUMERIC columns arrive as text, so the
 // coordinates are turned back into numbers for the map.
 function toArea(row) {
@@ -93,6 +100,8 @@ function toArea(row) {
     description: row.description,
     latitude: Number(row.latitude),
     longitude: Number(row.longitude),
+    // The map section this area is in (from its coordinates), or null if it's outside every section.
+    section: toSectionRef(sectionAt(Number(row.longitude), Number(row.latitude))),
     capacity: row.capacity,
     occupied: row.occupied,
     available: Math.max(0, row.capacity - row.occupied),
@@ -147,6 +156,7 @@ export async function createArea({ name, latitude, longitude, capacity, descript
     if (duplicateName(err)) throw new HttpError(409, DUPLICATE_AREA);
     throw err;
   }
+  notifyParkingChanged();
   const { rows } = await pool.query(`${SELECT_AREA} WHERE a.id = $1`, [id]);
   return toArea(rows[0]);
 }
@@ -178,6 +188,7 @@ export async function updateArea(id, patch) {
     if (duplicateName(err)) throw new HttpError(409, DUPLICATE_AREA);
     throw err;
   }
+  notifyParkingChanged();
   const { rows } = await pool.query(`${SELECT_AREA} WHERE a.id = $1`, [id]);
   return toArea(rows[0]);
 }
@@ -192,6 +203,7 @@ export async function setAreaActive(id, active) {
     }
     await client.query('UPDATE parking_areas SET is_active = $2 WHERE id = $1', [id, active]);
   });
+  notifyParkingChanged();
   const { rows } = await pool.query(`${SELECT_AREA} WHERE a.id = $1`, [id]);
   return toArea(rows[0]);
 }
@@ -336,22 +348,32 @@ export async function vehicleHistory(actor, vehicleId, query) {
 
 // ─── Entry and exit ─────────────────────────────────────────────────────────────
 
-// Finds a vehicle by ID or plate number (exactly one is given; the validator checks that).
-// With lock = true the vehicle's row stays locked until the transaction ends, so two
-// entries for the same car can't both pass the "already parked?" check.
-async function findVehicle(client, { vehicleId, plateNumber }, { lock = false } = {}) {
-  const [column, value] = vehicleId ? ['v.id', vehicleId] : ['v.plate_number', plateNumber];
+// How a vehicle can be identified at the gate. Fixed SQL only; the value is always $1.
+// stickerNumber is read from the sticker's QR code (any status: a car whose sticker expired
+// while it was parked must still be able to leave).
+const VEHICLE_LOOKUP = {
+  vehicleId: 'v.id = $1',
+  plateNumber: 'v.plate_number = $1',
+  stickerNumber: 'v.id = (SELECT vehicle_id FROM campus_stickers WHERE sticker_number = $1)',
+};
+
+// Finds a vehicle by ID, plate number or sticker number (exactly one is given; the validator
+// checks that). With lock = true the vehicle's row stays locked until the transaction ends, so
+// two entries for the same car can't both pass the "already parked?" check.
+async function findVehicle(client, input, { lock = false } = {}) {
+  const key = Object.keys(VEHICLE_LOOKUP).find((k) => input[k] !== undefined);
   const { rows } = await client.query(
-    `SELECT v.id, v.owner_id, v.is_active, u.status AS owner_status
+    `SELECT v.id, v.owner_id, v.is_active, u.status AS owner_status, u.role AS owner_role
        FROM vehicles v JOIN users u ON u.id = v.owner_id
-      WHERE ${column} = $1 ${lock ? 'FOR UPDATE OF v' : ''}`,
-    [value],
+      WHERE ${VEHICLE_LOOKUP[key]} ${lock ? 'FOR UPDATE OF v' : ''}`,
+    [input[key]],
   );
   if (rows.length === 0) throw new HttpError(404, VEHICLE_NOT_FOUND);
   return rows[0];
 }
 
 // POST /api/parking/entry (admin): a vehicle enters a parking area.
+// The vehicle is given by vehicleId, plateNumber or stickerNumber (scanned from the sticker QR).
 // Every check runs inside one transaction. Locks are always taken vehicle first, then area,
 // so two requests can never wait on each other forever.
 export async function recordEntry(input) {
@@ -385,6 +407,12 @@ export async function recordEntry(input) {
       if (!area.is_active) throw new HttpError(409, 'This parking area is closed.');
       if (area.occupied >= area.capacity) throw new HttpError(409, 'This parking area is full.');
 
+      // Section rule (e.g. A and E are for faculty only), worked out from the area's location.
+      const section = sectionAt(Number(area.longitude), Number(area.latitude));
+      if (section && !section.allowedRoles.includes(vehicle.owner_role)) {
+        throw new HttpError(403, `${section.name} is for ${section.allowedRoles.join(' and ')} parking only.`);
+      }
+
       const { rows } = await client.query(
         `INSERT INTO parking_records (user_id, vehicle_id, parking_area_id, sticker_id)
          VALUES ($1, $2, $3, $4) RETURNING id`,
@@ -397,6 +425,7 @@ export async function recordEntry(input) {
     if (err.code === PG_ERROR.UNIQUE_VIOLATION) throw new HttpError(409, ALREADY_PARKED);
     throw err;
   }
+  notifyParkingChanged();
   return findRecord(id);
 }
 
@@ -411,5 +440,6 @@ export async function recordExit(input) {
     [vehicle.id],
   );
   if (rows.length === 0) throw new HttpError(409, 'This vehicle is not parked right now.');
+  notifyParkingChanged();
   return findRecord(rows[0].id);
 }

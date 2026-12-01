@@ -273,6 +273,18 @@ GET /sticker-applications?status=pending&sort=createdAt&order=asc
 → `200 { "application": { ...application } }`. Admins also get `applicant` and `reviewedBy`.
 → `404` if it doesn't exist **or belongs to someone else**.
 
+### `GET /sticker-applications/:id/qr` 🔒 applicant or admin
+The sticker's **QR code** as a 512 × 512 PNG image, to print on the sticker. The guard scans it at the gate.
+```html
+<img src="/api/sticker-applications/…uuid/qr" alt="QR code for sticker 2026-0001">
+```
+- The code contains only `ASTIK-STICKER:` + the sticker number (e.g. `ASTIK-STICKER:2026-0001`): no names,
+  plates or other personal data.
+- Sent with `Cache-Control: private, no-store`, so shared computers don't keep a copy.
+
+→ `200` PNG image. → `409` if the sticker isn't approved, or has expired. → `404` if it doesn't exist **or belongs
+to someone else**.
+
 ### `PATCH /sticker-applications/:id/approve` 🔒 admin
 Approves a **pending** application and issues the sticker.
 ```json
@@ -413,6 +425,97 @@ GET /admin/activities?type=sticker_approved&from=2026-11-01&page=1&limit=10
 Every parking route needs a signed-in user (`401` otherwise). Admin-only routes answer `403` to
 students and faculty. Someone else's record, vehicle or history answers `404`, so IDs can't be guessed.
 
+### Campus parking map
+
+The live map of Ateneo de Naga University's parking sections. The frontend draws it with
+**MapLibre GL JS** and **OpenFreeMap** tiles: free and open source, with **no API key, no account and no
+billing** (Google Maps needs a billing account, so it isn't used).
+
+| Section | Where | Who may park |
+|---|---|---|
+| **A** | Road strip south of the Alingal Building | Faculty only |
+| **B** | West road beside the soccer field, and the road between the field and Alingal | Students |
+| **C** | Parking lot and curved road beside Coko Cafe | Students |
+| **D** | Parking lot by the Dolan, Phelan and Engineering buildings | Students |
+| **E** | East road strip by the main gate | Faculty only |
+
+Gates: **Gate 1 (Main Gate)** on Pedro Santos Street / Ateneo Avenue, **Gate 2** on Santa Cruz Street,
+**Gate 3** on Queborac Street.
+
+**How a parking area joins a section:** by its location. An area whose `latitude`/`longitude` is inside a
+section's shape belongs to that section (no extra field to fill in). A section's capacity and counts are the
+totals of its **active** areas. Sample areas to create (`POST /parking/areas`), one per section:
+
+| Name | latitude | longitude | capacity |
+|---|---|---|---|
+| Section A Lot | 13.6315 | 123.18411 | 15 |
+| Section B Lot | 13.63174 | 123.18452 | 25 |
+| Section C Lot | 13.6313 | 123.18525 | 10 |
+| Section D Lot | 13.6299 | 123.18412 | 25 |
+| Section E Lot | 13.630408 | 123.185121 | 8 |
+
+#### `GET /parking/map` 🔒 any signed-in user
+Everything the map page needs in one call. Counts only: no plates or names, so every role may see it.
+```json
+{
+  "map": {
+    "styleUrl": "https://tiles.openfreemap.org/styles/liberty",
+    "attribution": "© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors",
+    "name": "Ateneo de Naga University",
+    "center": [123.18456, 13.63095],
+    "fitBounds": [[123.18308, 13.62913], [123.18604, 13.63277]],
+    "lockBounds": [[123.1822, 13.6283], [123.1869, 13.6336]],
+    "minZoom": 16.5, "maxZoom": 20, "allowRotation": false,
+    "boundary": [[123.18604, 13.631261], "…"]
+  },
+  "sections": [
+    {
+      "code": "A", "name": "Section A", "description": "Road strip south of the Alingal Building",
+      "allowedRoles": ["faculty"], "labelAt": [123.18411, 13.6315],
+      "boundary": [[123.184006, 13.631645], "…"],
+      "capacity": 15, "occupied": 12, "available": 3, "status": "almost_full",
+      "areas": [{ "id": "…uuid", "name": "Section A Lot", "capacity": 15, "occupied": 12, "available": 3 }]
+    }
+  ],
+  "gates": [{ "code": "1", "name": "Gate 1 (Main Gate)", "street": "Pedro Santos Street / Ateneo Avenue", "location": [123.185542, 13.630218] }],
+  "updatedAt": "2026-12-02T08:15:00.000Z"
+}
+```
+- **All coordinates are `[longitude, latitude]`** (GeoJSON and MapLibre order). `boundary` shapes are closed
+  (first point = last point), ready for a GeoJSON `Polygon`.
+- `status`: `available`, `almost_full` (80% or more taken), `full`, or `closed` (no active area).
+  Suggested colours: green, amber, red, grey. **Always show the number too** ("3 of 15 free"), not colour alone.
+- **Lock the map to the campus** with these settings:
+  ```js
+  const map = new maplibregl.Map({
+    container: 'map', style: m.styleUrl, bounds: m.fitBounds,
+    maxBounds: m.lockBounds, minZoom: m.minZoom, maxZoom: m.maxZoom,
+    dragRotate: false, pitchWithRotate: false, touchPitch: false,
+  });
+  map.touchZoomRotate.disableRotation();
+  ```
+- Keep `attribution` visible on the map (required by OpenFreeMap / OpenStreetMap).
+- Section names and descriptions are fixed text, but still show them with `textContent`.
+
+#### `GET /parking/live` 🔒 any signed-in user
+**Real-time updates** (Server-Sent Events). The map opens one connection and receives a `sections` event
+straight away, then again whenever a vehicle enters or exits or an area changes (usually within a second).
+```js
+const live = new EventSource('/api/parking/live', { withCredentials: true });
+live.addEventListener('sections', (e) => {
+  const { sections, updatedAt } = JSON.parse(e.data); // same shape as the counts in GET /parking/map
+  // update each section's colour and "x of y free" text, and show "Updated 10:42 AM"
+});
+```
+- Each `sections` item has `code`, `capacity`, `occupied`, `available`, `status` and `areas` (no shapes:
+  take those from `GET /parking/map` once).
+- The browser reconnects by itself if the connection drops. Each connection is also closed after 15 minutes and
+  reopened, so a signed-out or disabled account stops receiving updates.
+- Use this instead of refreshing on a timer: on shared campus Wi-Fi, many phones share one IP address, and
+  repeated requests would hit the API's rate limit.
+- → `401` not signed in. → `429` the same account already has 3 live maps open (close a tab). → `503` the server
+  has too many live maps open (try again shortly).
+
 ### Parking areas
 
 #### `GET /parking/areas` 🔒 any signed-in user
@@ -451,26 +554,35 @@ No body. A deactivated area is hidden from students and faculty and refuses new 
 ```json
 {
   "id": "…uuid", "name": "Main Gate Lot", "description": "Next to the library, 2 levels", "latitude": 13.6295, "longitude": 123.1945,
+  "section": { "code": "A", "name": "Section A", "allowedRoles": ["faculty"] },
   "capacity": 120, "occupied": 87, "available": 33, "isActive": true,
   "createdAt": "2026-11-27T…", "updatedAt": "2026-11-27T…"
 }
 ```
 - `description` is `null` when the area has none. Show it as **text** (`textContent`), never as HTML.
+- `section` is the map section the area is in (from its location), or `null` if it's outside every section.
 
 ### Entry and exit (gate)
 
-Admins only for now. Identify the vehicle by **either** `vehicleId` **or** `plateNumber` (not both).
-The plate is matched the same way it is stored (`abc  1234` = `ABC 1234`).
+Admins only for now. Identify the vehicle by **exactly one** of:
+- `stickerNumber`: the text read from the **sticker's QR code** (`ASTIK-STICKER:2026-0001`), or the number typed
+  by hand (`2026-0001`). The fastest way at the gate.
+- `plateNumber`: matched the same way it is stored (`abc  1234` = `ABC 1234`).
+- `vehicleId`: from a list.
+
+The response always includes `vehicle.plateNumber`, so the guard can check that the scanned sticker is on
+the right car.
 
 #### `POST /parking/entry` 🔒 admin
 ```json
-{ "plateNumber": "ABC 1234", "parkingAreaId": "…uuid" }
+{ "stickerNumber": "ASTIK-STICKER:2026-0001", "parkingAreaId": "…uuid" }
 ```
 → `201 { "record": { ...record } }` with `status: "parked"` and the sticker that was checked.
 
 | Code | When |
 |---|---|
 | `403` | The vehicle has **no valid campus sticker** (none approved, or it has expired) |
+| `403` | The area is in a section the owner may not use: `"Section A is for faculty parking only."` (A and E: faculty; B, C, D: students) |
 | `404` | Vehicle or parking area not found |
 | `409` | Already parked; area full; area deactivated; vehicle deactivated; owner's account disabled |
 

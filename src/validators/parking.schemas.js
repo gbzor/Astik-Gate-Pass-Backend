@@ -16,10 +16,12 @@ import {
   PARKING_RECORD_SORT_FIELDS,
   PARKING_STATUSES,
   SORT_ORDERS,
+  STICKER_QR_PREFIX,
 } from '../config/constants.js';
 import {
   checkDateRange, dateRange, order, pagination, searchText,
 } from './common.schemas.js';
+import { stickerNumber } from './stickers.schemas.js';
 import { plateNumber } from './vehicles.schemas.js';
 
 // ─── Parking areas ──────────────────────────────────────────────────────────────
@@ -92,14 +94,25 @@ export const listAreasQuery = z.object({
 
 // ─── Entry and exit ─────────────────────────────────────────────────────────────
 
-// Which vehicle: its ID (from a list) or its plate number (typed at the gate). Exactly one.
+// A scanned sticker: the QR code's text ("ASTIK-STICKER:2026-0001") or the number typed by hand
+// ("2026-0001"). Either way only the sticker number is kept.
+const scannedSticker = z.string().trim()
+  .transform((v) => (v.toUpperCase().startsWith(STICKER_QR_PREFIX) ? v.slice(STICKER_QR_PREFIX.length) : v))
+  .pipe(stickerNumber);
+
+// Which vehicle: its ID (from a list), its plate number (typed at the gate) or its sticker
+// number (scanned from the sticker's QR code). Exactly one.
 const vehicleFields = {
   vehicleId: z.uuid('Invalid vehicle ID.').optional(),
   plateNumber: plateNumber.optional(),
+  stickerNumber: scannedSticker.optional(),
 };
 const exactlyOneVehicle = (d, ctx) => {
-  if ((d.vehicleId === undefined) === (d.plateNumber === undefined)) {
-    ctx.addIssue({ code: 'custom', path: ['plateNumber'], message: 'Send either vehicleId or plateNumber (not both).' });
+  const given = [d.vehicleId, d.plateNumber, d.stickerNumber].filter((v) => v !== undefined).length;
+  if (given !== 1) {
+    ctx.addIssue({
+      code: 'custom', path: ['plateNumber'], message: 'Send exactly one of vehicleId, plateNumber or stickerNumber.',
+    });
   }
 };
 
