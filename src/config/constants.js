@@ -262,3 +262,25 @@ export const NOTIFICATION_RETRY_DELAY_MS = 500;
 
 // Window within which identical notifications are suppressed as duplicates (5 minutes).
 export const NOTIFICATION_DEDUP_WINDOW_MS = 5 * 60 * 1000;
+
+
+// Basic email sanity pattern for runtime notification delivery validation.
+export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// ─── Admin Notification Integration ─────────────────────────────────────────
+
+// Target audience categories for admin announcements.
+export const ANNOUNCEMENT_TARGET = Object.freeze({
+  ALL: 'all',
+  STUDENT: ROLE.STUDENT,
+  FACULTY: ROLE.FACULTY,
+  SELECTED: 'selected',
+});
+export const ANNOUNCEMENT_TARGETS = Object.freeze(Object.values(ANNOUNCEMENT_TARGET));
+
+// Admin announcement validation limits.
+export const ANNOUNCEMENT_TITLE_MIN_LENGTH = 3;
+export const ANNOUNCEMENT_TITLE_MAX_LENGTH = 150;
+export const ANNOUNCEMENT_MESSAGE_MIN_LENGTH = 5;
+export const ANNOUNCEMENT_MESSAGE_MAX_LENGTH = 2000;
+export const ANNOUNCEMENT_MAX_SELECTED_USERS = 100;

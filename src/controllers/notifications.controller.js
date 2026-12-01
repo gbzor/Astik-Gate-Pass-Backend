@@ -1,6 +1,7 @@
-// Notification management request handlers (admin).
-// HTTP only: parses request, delegates to services/notifications.service.js, sends response.
+// Notification management & admin announcement request handlers (admin).
+// HTTP only: parses request, delegates to notification services, sends response.
 import * as notificationsService from '../services/notifications.service.js';
+import * as notifyService from '../services/notify.service.js';
 import { pageInfo } from '../utils/present.js';
 
 // GET /api/notifications (admin): list notification history with status, channel, recipient filters.
@@ -25,4 +26,14 @@ export async function getOne(req, res) {
 export async function retry(req, res) {
   const notification = await notificationsService.retryNotification(req.params.id);
   res.json({ notification });
+}
+
+// POST /api/notifications/announcements (admin): send an announcement to all members,
+// a role category (student or faculty), or selected users.
+export async function announce(req, res) {
+  const result = await notifyService.sendAdminAnnouncement({
+    actor: req.user,
+    ...req.body,
+  });
+  res.status(200).json({ announcement: result });
 }

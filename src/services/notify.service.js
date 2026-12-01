@@ -1,12 +1,19 @@
-// Notification events for campus sticker applications.
+// Notification events for campus sticker applications and admin announcements.
 // Formats branded email & SMS messages and dispatches them via the centralized notifications service.
-// Never throws errors or interrupts HTTP requests.
+// Never throws errors or interrupts HTTP requests for background sticker triggers.
+import { createHash, randomUUID } from 'node:crypto';
 import {
   ACTIVITY_TYPE,
+  ANNOUNCEMENT_TARGET,
+  MEMBER_ROLES,
+  NOTIFICATION_CHANNEL,
+  ROLE,
   SMS_MAX_LENGTH,
   STICKER_STATUS,
+  USER_STATUS,
 } from '../config/constants.js';
-import { users } from '../db/index.js';
+import { pool, users } from '../db/index.js';
+import { HttpError } from '../utils/httpError.js';
 import { dispatchEmail, dispatchSms } from './notifications.service.js';
 
 // Escapes special characters to prevent HTML injection in email templates.
@@ -84,7 +91,7 @@ export async function notifyStickerSubmitted(application) {
         <p style="margin: 0; font-size: 14px;"><strong>Vehicle Plate:</strong> ${safePlate}</p>
         <p style="margin: 4px 0 0 0; font-size: 14px;"><strong>Status:</strong> Pending Review</p>
       </div>
-      <p style="font-size: 14px;">The Security &amp; Safety Office will review your application and vehicle details. You will be notified once reviewed.</p>`
+      <p style="font-size: 14px;">The Security &amp; Safety Office will review your application and vehicle details. You will be notified once reviewed.</p>`,
     );
 
     const appId = application.id || 'unknown';
@@ -142,7 +149,7 @@ export async function notifyStickerApproved(application) {
         <p style="margin: 4px 0 0 0; font-size: 14px; color: #166534;"><strong>Valid Until:</strong> ${safeExpiry}</p>
       </div>
       <h3 style="color: #002147; font-size: 15px; margin-bottom: 8px;">Claiming Instructions:</h3>
-      <p style="margin: 0; font-size: 14px;">Please claim your parking sticker at the <strong>Security &amp; Safety Office</strong>. Present your valid Ateneo ID and vehicle registration documents (OR/CR).</p>`
+      <p style="margin: 0; font-size: 14px;">Please claim your parking sticker at the <strong>Security &amp; Safety Office</strong>. Present your valid Ateneo ID and vehicle registration documents (OR/CR).</p>`,
     );
 
     const appId = application.id || STICKER_STATUS.APPROVED;
@@ -196,7 +203,7 @@ export async function notifyStickerRejected(application) {
         <p style="margin: 0; font-size: 14px; color: #991b1b;"><strong>Vehicle Plate:</strong> ${safePlate}</p>
         <p style="margin: 8px 0 0 0; font-size: 14px; color: #991b1b;"><strong>Reason:</strong> ${safeReason}</p>
       </div>
-      <p style="font-size: 14px;">You may submit a new application with corrected documents or visit the Security &amp; Safety Office for inquiries.</p>`
+      <p style="font-size: 14px;">You may submit a new application with corrected documents or visit the Security &amp; Safety Office for inquiries.</p>`,
     );
 
     const appId = application.id || STICKER_STATUS.REJECTED;
@@ -273,7 +280,7 @@ export async function notifyStickerExpiring(application, monthsRemaining) {
         isUrgent
           ? 'Please log in to the <strong>Astik Gate Pass</strong> portal now to submit your renewal application. Unrenewed stickers will be subject to parking restrictions upon expiration.'
           : 'Please prepare your vehicle registration (OR/CR) and submit your renewal application on the <strong>Astik Gate Pass</strong> portal before your sticker expires.'
-      }</p>`
+      }</p>`,
     );
 
     const appId = application.id || 'expiring';
@@ -301,4 +308,211 @@ export async function notifyStickerExpiring(application, monthsRemaining) {
   } catch (err) {
     console.error('[notify] Failed to send sticker expiring notification:', err.message);
   }
+}
+
+// ─── Admin Announcements & Audience Categories ────────────────────────────────
+
+const CATEGORY_LABELS = Object.freeze({
+  [ANNOUNCEMENT_TARGET.ALL]: 'Campus-Wide Announcement (Students & Faculty)',
+  [ANNOUNCEMENT_TARGET.STUDENT]: 'Student Announcement',
+  [ANNOUNCEMENT_TARGET.FACULTY]: 'Faculty Announcement',
+  [ANNOUNCEMENT_TARGET.SELECTED]: 'Selected Users Notice',
+});
+
+// Returns the human-readable category heading for a given announcement target.
+export function getAnnouncementCategoryLabel(target) {
+  return CATEGORY_LABELS[target] || 'Official Announcement';
+}
+
+// Formats branded email (plain text + XSS-escaped HTML) and single-segment SMS for an announcement.
+export function buildAnnouncementTemplates({ title, message, categoryLabel, recipientName = 'Member' }) {
+  const safeName = escapeHtml(recipientName);
+  const safeCategory = escapeHtml(categoryLabel);
+  const safeTitle = escapeHtml(title);
+  const safeMessageHtml = escapeHtml(message).replace(/\r?\n/g, '<br>');
+
+  const subject = `Astik Gate Pass: ${title}`;
+  const text = `Hi ${recipientName},\n\n[${categoryLabel}]\n${title}\n\n${message}\n\n- Ateneo de Naga University Security Office`;
+  const html = emailLayout(
+    title,
+    `<p style="margin: 0 0 8px 0; font-size: 12px; text-transform: uppercase; letter-spacing: 0.8px; color: #002147; font-weight: 700;">${safeCategory}</p>
+    <h2 style="color: #002147; margin-top: 0;">${safeTitle}</h2>
+    <p>Hi ${safeName},</p>
+    <div style="background-color: #f7fafc; border-left: 4px solid #d4af37; padding: 14px 16px; margin: 20px 0; font-size: 14px; line-height: 1.6;">
+      ${safeMessageHtml}
+    </div>
+    <p style="font-size: 13px; color: #4a5568; margin-bottom: 0;">For questions, please visit the Security &amp; Safety Office or check the Astik Gate Pass portal.</p>`,
+  );
+
+  // Build concise SMS strictly within SMS_MAX_LENGTH (160 chars).
+  const compactBody = `${title}: ${String(message).replace(/\s+/g, ' ').trim()}`;
+  const prefix = 'Astik Notice: ';
+  const maxBodyLen = SMS_MAX_LENGTH - prefix.length;
+  const smsBody = compactBody.length > maxBodyLen
+    ? `${compactBody.slice(0, maxBodyLen - 3)}...`
+    : compactBody;
+  const smsMessage = `${prefix}${smsBody}`;
+
+  return { subject, text, html, smsMessage };
+}
+
+// Queries active users matching the announcement target (`all`, `student`, `faculty`, or `selected`).
+export async function resolveAnnouncementRecipients({ target, userIds = [] }) {
+  if (target === ANNOUNCEMENT_TARGET.SELECTED) {
+    const uniqueIds = [...new Set(userIds)];
+    const { rows } = await pool.query(
+      `SELECT id, role, first_name, last_name, email, contact_number
+         FROM users
+        WHERE status = $1 AND id = ANY($2::uuid[])
+        ORDER BY created_at ASC`,
+      [USER_STATUS.ACTIVE, uniqueIds],
+    );
+    const foundIds = new Set(rows.map((r) => r.id));
+    const skippedUserIds = uniqueIds.filter((id) => !foundIds.has(id));
+    return {
+      recipients: rows.map(toRecipient),
+      skippedUserIds,
+    };
+  }
+
+  if (target === ANNOUNCEMENT_TARGET.STUDENT || target === ANNOUNCEMENT_TARGET.FACULTY) {
+    const { rows } = await pool.query(
+      `SELECT id, role, first_name, last_name, email, contact_number
+         FROM users
+        WHERE status = $1 AND role = $2
+        ORDER BY created_at ASC`,
+      [USER_STATUS.ACTIVE, target],
+    );
+    return { recipients: rows.map(toRecipient), skippedUserIds: [] };
+  }
+
+  // Default: ALL active campus members (students and faculty).
+  const { rows } = await pool.query(
+    `SELECT id, role, first_name, last_name, email, contact_number
+       FROM users
+      WHERE status = $1 AND role = ANY($2::text[])
+      ORDER BY created_at ASC`,
+    [USER_STATUS.ACTIVE, MEMBER_ROLES],
+  );
+  return { recipients: rows.map(toRecipient), skippedUserIds: [] };
+}
+
+function toRecipient(row) {
+  return {
+    id: row.id,
+    role: row.role,
+    firstName: row.first_name,
+    lastName: row.last_name,
+    email: row.email,
+    contactNumber: row.contact_number,
+  };
+}
+
+// Sends an admin announcement to all members, a role category (student/faculty), or selected users.
+export async function sendAdminAnnouncement(
+  {
+    actor,
+    title,
+    message,
+    target = ANNOUNCEMENT_TARGET.ALL,
+    userIds = [],
+    channels = [NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.SMS],
+  },
+  {
+    findRecipients = resolveAnnouncementRecipients,
+    dispatchEmailFn = dispatchEmail,
+    dispatchSmsFn = dispatchSms,
+  } = {},
+) {
+  const { recipients, skippedUserIds } = await findRecipients({ target, userIds });
+
+  if (target === ANNOUNCEMENT_TARGET.SELECTED && recipients.length === 0) {
+    throw new HttpError(404, 'No active recipients found for the selected user IDs.');
+  }
+
+  const categoryLabel = getAnnouncementCategoryLabel(target);
+  const announcementId = randomUUID();
+  const contentHash = createHash('sha256')
+    .update(`${target}|${title}|${message}`)
+    .digest('hex')
+    .slice(0, 16);
+
+  const sendEmailEnabled = channels.includes(NOTIFICATION_CHANNEL.EMAIL);
+  const sendSmsEnabled = channels.includes(NOTIFICATION_CHANNEL.SMS);
+
+  let sentCount = 0;
+  let failedCount = 0;
+  let suppressedCount = 0;
+  let skippedSmsCount = 0;
+
+  const byCategory = {
+    [ROLE.STUDENT]: 0,
+    [ROLE.FACULTY]: 0,
+  };
+
+  for (const user of recipients) {
+    if (byCategory[user.role] !== undefined) {
+      byCategory[user.role] += 1;
+    }
+
+    const { subject, text, html, smsMessage } = buildAnnouncementTemplates({
+      title,
+      message,
+      categoryLabel,
+      recipientName: user.firstName || 'Member',
+    });
+
+    const metadata = {
+      announcementId,
+      event: 'admin_announcement',
+      target,
+      recipientId: user.id,
+      recipientRole: user.role,
+      sentBy: actor?.id ?? null,
+    };
+
+    if (sendEmailEnabled && user.email) {
+      const emailRes = await dispatchEmailFn({
+        to: user.email,
+        subject,
+        text,
+        html,
+        deduplicationKey: `announcement:${contentHash}:${user.id}:${NOTIFICATION_CHANNEL.EMAIL}`,
+        metadata,
+      });
+      if (emailRes?.suppressed) suppressedCount += 1;
+      else if (emailRes?.success) sentCount += 1;
+      else failedCount += 1;
+    }
+
+    if (sendSmsEnabled) {
+      if (!user.contactNumber) {
+        skippedSmsCount += 1;
+      } else {
+        const smsRes = await dispatchSmsFn({
+          to: user.contactNumber,
+          message: smsMessage,
+          deduplicationKey: `announcement:${contentHash}:${user.id}:${NOTIFICATION_CHANNEL.SMS}`,
+          metadata,
+        });
+        if (smsRes?.suppressed) suppressedCount += 1;
+        else if (smsRes?.success) sentCount += 1;
+        else failedCount += 1;
+      }
+    }
+  }
+
+  return {
+    announcementId,
+    target,
+    categoryLabel,
+    channels,
+    totalRecipients: recipients.length,
+    byCategory,
+    sentCount,
+    failedCount,
+    suppressedCount,
+    skippedSmsCount,
+    skippedUserIds,
+  };
 }

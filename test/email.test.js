@@ -1,5 +1,5 @@
 // Run with: npm test
-// Tests for the email service in development (console) mode.
+// Tests for the email service in development (console) mode and validation/failure cases.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -34,4 +34,16 @@ test('sendEmail skips gracefully when recipient is missing', async () => {
   });
   assert.equal(result.success, false);
   assert.equal(result.error, 'Recipient email missing');
+});
+
+test('sendEmail rejects invalid email formats without throwing', async () => {
+  for (const badEmail of ['not-an-email', 'missing-domain@', '@adnu.edu.ph', 'bad space@adnu.edu.ph']) {
+    const result = await sendEmail({
+      to: badEmail,
+      subject: 'Invalid test',
+      text: 'Hello',
+    });
+    assert.equal(result.success, false);
+    assert.equal(result.error, 'Invalid email format');
+  }
 });
