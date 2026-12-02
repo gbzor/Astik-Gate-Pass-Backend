@@ -51,6 +51,21 @@ export function endSession(req, res) {
   clearSessionCookie(res);
 }
 
+// The account ID in this request's session cookie, or null. Only a token with a valid signature
+// that isn't signed out counts, so nobody can invent IDs to get a fresh rate-limit allowance.
+// No database read: used by the rate limiter on every request (requireAuth still checks the
+// account itself). Never throws.
+export function sessionUserId(req) {
+  const token = req.cookies?.[SESSION_COOKIE];
+  if (!token) return null;
+  try {
+    const payload = jwt.verify(token, env.jwtSecret, { algorithms: [JWT_ALGORITHM] });
+    return payload.jti && payload.sub && !isTokenRevoked(payload.jti) ? payload.sub : null;
+  } catch {
+    return null;
+  }
+}
+
 // Requires a valid session. Loads the user fresh on every request, so a
 // disabled account or changed role takes effect immediately.
 export async function requireAuth(req, res, next) {

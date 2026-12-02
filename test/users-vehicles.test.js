@@ -337,3 +337,37 @@ test('admins cannot change their own status or another admin\'s', async () => {
   assert.equal(self.status, 400);
   assert.equal((await call('PATCH', `/users/${ids.ana}/status`, { cookie: session.admin, body: { status: 'banned' } })).status, 400);
 });
+
+test('mobile number: optional at sign-up, saved as +639…, editable and removable in the profile', async () => {
+  const reg = await call('POST', '/auth/register', {
+    body: {
+      role: 'student', firstName: 'Mia', lastName: 'Lopez', email: 'mia@gbox.adnu.edu.ph', schoolId: '2023-55555',
+      contactNumber: '0917 123 4567', password: PASSWORD, confirmPassword: PASSWORD,
+    },
+  });
+  assert.equal(reg.status, 201, JSON.stringify(reg.body));
+  assert.equal(reg.body.user.contactNumber, '+639171234567');
+  const mia = (await call('POST', '/auth/login', { body: { email: 'mia@gbox.adnu.edu.ph', password: PASSWORD } })).cookie;
+  assert.equal((await call('GET', '/auth/me', { cookie: mia })).body.user.contactNumber, '+639171234567');
+
+  // Without a number at sign-up, it's null until the user adds one.
+  assert.equal((await call('GET', '/auth/me', { cookie: session.ben })).body.user.contactNumber, null);
+  const added = await call('PATCH', '/users/me', { cookie: session.ben, body: { contactNumber: '+63 918-765-4321' } });
+  assert.equal(added.status, 200);
+  assert.equal(added.body.user.contactNumber, '+639187654321');
+  const removed = await call('PATCH', '/users/me', { cookie: session.ben, body: { contactNumber: '' } });
+  assert.equal(removed.body.user.contactNumber, null);
+
+  for (const bad of ['12345', '0817 123 4567', '+1 415 555 0100', 'call me', 917123]) {
+    const res = await call('PATCH', '/users/me', { cookie: session.ben, body: { contactNumber: bad } });
+    assert.equal(res.status, 400, String(bad));
+    assert.equal(res.body.error.fields[0].field, 'contactNumber');
+  }
+  const badSignup = await call('POST', '/auth/register', {
+    body: {
+      role: 'student', firstName: 'Bad', lastName: 'Phone', email: 'badphone@gbox.adnu.edu.ph', schoolId: '2023-55556',
+      contactNumber: '1234', password: PASSWORD, confirmPassword: PASSWORD,
+    },
+  });
+  assert.equal(badSignup.status, 400);
+});

@@ -12,6 +12,8 @@ export function publicUser(user) {
     fullName: `${user.firstName} ${user.lastName}`,
     email: user.email,
     schoolId: user.schoolId,
+    // Only ever sent to the user themselves or to admins (see the callers of publicUser).
+    contactNumber: user.contactNumber ?? null,
     createdAt: user.createdAt,
   };
 }

@@ -18,6 +18,22 @@ let pending = null;
 const send = (res, event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 const message = (sections) => ({ sections, updatedAt: new Date().toISOString() });
 
+// The latest counts, reused for reconnecting maps (hosting proxies may cut streams every ~30 s,
+// so many maps reconnect often). `version` goes up on every change, so a read that started
+// before a change never overwrites newer counts.
+let snapshot = null; // { data, at, version }
+let version = 0;
+
+async function currentSnapshot() {
+  if (snapshot && snapshot.version === version && Date.now() - snapshot.at < PARKING_LIVE.snapshotCacheMs) {
+    return snapshot.data;
+  }
+  const readVersion = version;
+  const data = message(await sectionCounts());
+  if (readVersion === version) snapshot = { data, at: Date.now(), version: readVersion };
+  return data;
+}
+
 function disconnect(client) {
   if (!clients.delete(client)) return;
   clearInterval(client.timers[0]);
@@ -36,7 +52,7 @@ export async function openStream(req, res) {
   }
 
   // Read the first snapshot before the headers go out, so a database error is a normal JSON error.
-  const first = message(await sectionCounts());
+  const first = await currentSnapshot();
   if (req.destroyed || res.writableEnded) return; // the browser left while we were reading
 
   res.status(200).set({
@@ -61,11 +77,12 @@ export async function openStream(req, res) {
 // Called after anything that changes the counts. Never throws: a failed broadcast must not
 // undo an entry or exit that was already saved; the next change (or reconnect) catches up.
 export function notifyParkingChanged() {
+  version += 1; // the cached counts are out of date now, even if no map is open
   if (pending || clients.size === 0) return;
   pending = setTimeout(async () => {
     pending = null;
     try {
-      const data = message(await sectionCounts());
+      const data = await currentSnapshot();
       for (const c of clients) send(c.res, 'sections', data);
     } catch (err) {
       console.error('[parking-live] Could not send the live update:', err.message);
@@ -77,6 +94,7 @@ export function notifyParkingChanged() {
 export function closeAllStreams() {
   if (pending) clearTimeout(pending);
   pending = null;
+  snapshot = null;
   for (const c of [...clients]) disconnect(c);
 }
 

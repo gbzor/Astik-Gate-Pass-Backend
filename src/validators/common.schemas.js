@@ -9,6 +9,8 @@ import {
   PAGE_NUMBER_MAX,
   PAGE_SIZE_DEFAULT,
   PAGE_SIZE_MAX,
+  PH_MOBILE_PATTERN,
+  PHONE_SEPARATORS,
   SEARCH_TEXT_MAX_LENGTH,
   SEARCH_TEXT_PATTERN,
   SORT_FIELD_DEFAULT,
@@ -24,6 +26,23 @@ export const idParams = z.object({
 // A first or last name. Used by sign-up and profile editing.
 export const personName = z.string().trim().min(1, 'Required.').max(NAME_MAX_LENGTH)
   .regex(NAME_PATTERN, 'Use letters, spaces, periods, apostrophes or hyphens only.');
+
+// A Philippine mobile number for SMS notifications, typed any common way ("0917 123 4567",
+// "+63 917-123-4567", "639171234567"). Saved as +639XXXXXXXXX (PH_MOBILE_PATTERN, schema.sql).
+const toE164 = (v) => {
+  const digits = v.replace(PHONE_SEPARATORS, '');
+  if (digits.startsWith('09')) return `+63${digits.slice(1)}`;
+  if (digits.startsWith('63')) return `+${digits}`;
+  return digits;
+};
+export const contactNumber = z.string({ error: 'Enter your mobile number as text.' })
+  .transform(toE164)
+  .pipe(z.string().regex(PH_MOBILE_PATTERN, 'Enter a Philippine mobile number, e.g. 0917 123 4567.'));
+
+// The same, but empty text or null means "no number" (saved as null, which also removes it).
+export const optionalContactNumber = z.union([z.null(), z.string().trim()], { error: 'Enter your mobile number as text.' })
+  .transform((v) => (v ? v : null))
+  .pipe(z.union([z.null(), contactNumber]));
 
 // ?page=2&limit=20. Query values arrive as text, so they are converted to numbers.
 export const pagination = {

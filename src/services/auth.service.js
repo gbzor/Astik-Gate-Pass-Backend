@@ -25,6 +25,7 @@ export async function registerUser(data) {
     lastName: data.lastName,
     email: data.email,
     schoolId: data.schoolId,
+    contactNumber: data.contactNumber ?? null, // +639XXXXXXXXX (validated), for SMS notifications
     passwordHash: await bcrypt.hash(data.password, BCRYPT_COST),
   });
 }

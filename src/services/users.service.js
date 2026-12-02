@@ -22,10 +22,11 @@ const SORTABLE = sortColumns(USER_SORT_FIELDS, {
 });
 
 // PATCH /api/users/me: only first and last name (the validator drops everything else).
-export async function updateProfile(userId, { firstName, lastName }) {
+export async function updateProfile(userId, { firstName, lastName, contactNumber }) {
   const patch = {};
   if (firstName !== undefined) patch.firstName = firstName;
   if (lastName !== undefined) patch.lastName = lastName;
+  if (contactNumber !== undefined) patch.contactNumber = contactNumber; // null removes it
   const user = await users.update(userId, patch);
   if (!user) throw new HttpError(404, NOT_FOUND);
   return user;
