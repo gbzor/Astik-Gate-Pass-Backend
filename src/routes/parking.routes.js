@@ -5,6 +5,7 @@ import { Router } from 'express';
 import * as parkingCtrl from '../controllers/parking.controller.js';
 import { PARKING_RECORDER_ROLES, ROLE, ROLES } from '../config/constants.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
+import { liveConnectLimiter } from '../middleware/rateLimits.js';
 import { validateBody, validateParams, validateQuery } from '../middleware/validate.js';
 import { idParams } from '../validators/common.schemas.js';
 import {
@@ -26,7 +27,8 @@ const recorder = [requireAuth, requireRole(...PARKING_RECORDER_ROLES)];
 // Campus map: settings, sections with live counts and gates, plus the live update stream.
 // Counts only (no plates or names), so every signed-in role may see them.
 router.get('/map', ...anyone, parkingCtrl.map);
-router.get('/live', ...anyone, parkingCtrl.live);
+// The stream skips the general rate limit (browsers reconnect by themselves) and has its own per-account limit.
+router.get('/live', ...anyone, liveConnectLimiter, parkingCtrl.live);
 
 // Areas: everyone can view (for the map and availability); only admins manage them.
 router.get('/areas', ...anyone, validateQuery(listAreasQuery), parkingCtrl.listAreas);

@@ -11,8 +11,9 @@ import { errorHandler, notFound } from './middleware/errorHandler.js';
 export function createApp() {
   const app = express();
 
-  // Needed behind a host like Render or Railway so rate limits see the real visitor IP.
-  if (env.trustProxy) app.set('trust proxy', 1);
+  // Behind a host like Render (1 proxy), or Netlify/Vercel forwarding to Render (2), so rate
+  // limits see the real visitor IP. The number comes from TRUST_PROXY in .env.
+  if (env.trustProxy) app.set('trust proxy', env.trustProxy);
 
   // Security headers (CSP, HSTS, X-Content-Type-Options, and more).
   app.use(helmet());

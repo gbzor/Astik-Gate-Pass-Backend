@@ -2,14 +2,16 @@
 import { z } from 'zod';
 import { ROLES, USER_SORT_FIELDS, USER_STATUSES } from '../config/constants.js';
 import {
-  checkDateRange, dateRange, order, pagination, personName, searchText, sortBy,
+  checkDateRange, dateRange, optionalContactNumber, order, pagination, personName, searchText, sortBy,
 } from './common.schemas.js';
 
 // PATCH /api/users/me: a user edits their own profile.
 // Email, ID number, role and status are NOT here, so a user can never change them.
+// contactNumber: null or "" removes it (then no SMS is sent, only emails).
 export const updateProfileSchema = z.object({
   firstName: personName.optional(),
   lastName: personName.optional(),
+  contactNumber: optionalContactNumber.optional(),
 }).refine((d) => Object.values(d).some((v) => v !== undefined), {
   message: 'Send at least one field to update.',
 });

@@ -251,6 +251,9 @@ export const PARKING_LIVE = Object.freeze({
   debounceMs: 250, // several entries in a burst are sent as one update
   maxConnections: 1000, // whole server
   maxConnectionsPerUser: 3, // e.g. a phone and two browser tabs
+  // A reconnecting map gets the last counts again instead of a fresh database read, if they're
+  // newer than this and nothing changed since (every entry/exit clears it).
+  snapshotCacheMs: 15 * 1000,
 });
 
 // Sticker QR code (printed on the sticker, scanned by the guard at the gate). It holds only this
@@ -321,10 +324,35 @@ export const SESSION_COOKIE_PATH = '/api';
 // "strict": not sent on requests from other sites (blocks CSRF).
 export const SESSION_COOKIE_SAME_SITE = 'strict';
 
-// Rate limits. The auth limit only counts FAILED sign-ins: everyone on the campus Wi-Fi shares
-// one public IP, so counting successful ones would lock the whole school out.
+// Rate limits (middleware/rateLimits.js). Everyone on the campus Wi-Fi shares ONE public IP, so
+// limits are counted per signed-in ACCOUNT wherever possible, and per IP only for visitors who
+// aren't signed in.
+// - API_RATE_LIMIT: requests per signed-in account.
+// - API_ANON_RATE_LIMIT: requests per IP from visitors who aren't signed in (login pages, the
+//   "who am I?" check on page load). High, because a whole campus can share that IP.
+// - AUTH_RATE_LIMIT: FAILED sign-ins/sign-ups per IP + email (slows password guessing on one
+//   account without locking out the rest of the campus).
+// - AUTH_IP_RATE_LIMIT: FAILED sign-ins/sign-ups per IP across all emails (stops one attacker
+//   trying many accounts).
+// - PARKING_LIVE_CONNECT_LIMIT: opens of the live map stream per account. The stream is left
+//   out of the general limit because hosting proxies may cut it every ~30 s and the browser
+//   reconnects by itself.
 export const API_RATE_LIMIT = Object.freeze({ windowMs: 15 * 60 * 1000, max: 300 });
+export const API_ANON_RATE_LIMIT = Object.freeze({ windowMs: 15 * 60 * 1000, max: 1500 });
 export const AUTH_RATE_LIMIT = Object.freeze({ windowMs: 15 * 60 * 1000, max: 10 });
+export const AUTH_IP_RATE_LIMIT = Object.freeze({ windowMs: 15 * 60 * 1000, max: 100 });
+export const PARKING_LIVE_CONNECT_LIMIT = Object.freeze({ windowMs: 15 * 60 * 1000, max: 120 });
+// The live map route, as seen inside the /api router (used to leave it out of the general limit).
+export const PARKING_LIVE_PATH = '/parking/live';
+
+// How many proxies may sit in front of the API (TRUST_PROXY in .env). Render alone = 1;
+// a frontend host forwarding /api (Netlify/Vercel) and then Render = 2.
+export const TRUST_PROXY_MAX_HOPS = 5;
+
+// Contact number as people type it: "0917 123 4567", "+63 917-123-4567", "639171234567".
+// Spaces, hyphens, dots and brackets are removed, then it's stored as +639XXXXXXXXX
+// (PH_MOBILE_PATTERN in the Notifications section).
+export const PHONE_SEPARATORS = /[\s().-]/g;
 
 // Postgres error codes the services turn into friendly messages.
 export const PG_ERROR = Object.freeze({

@@ -39,8 +39,21 @@ Validation errors (400) also list the fields to highlight:
 | 403 | Signed in but not allowed (wrong role, disabled account) |
 | 404 | Not found |
 | 409 | Conflict: already exists (email, ID number, plate number, sticker number), the record is in use, or it was already reviewed |
-| 429 | Too many requests. Wait and try again |
+| 429 | Too many requests. Wait and try again (see "Rate limits" below) |
 | 500 | Server error (details are only in the server log) |
+
+### Rate limits
+Everyone on the campus Wi-Fi shares one public IP address, so limits are counted **per account** wherever possible:
+
+| What | Limit (per 15 minutes) | Counted per |
+|---|---|---|
+| Requests while signed in | 300 | account |
+| Requests while not signed in (login pages, the `/auth/me` check on page load) | 1500 | IP address |
+| **Failed** sign-ins / sign-ups for one email | 10 | IP address + email |
+| **Failed** sign-ins / sign-ups for any email | 100 | IP address |
+| Opening the live map stream (`GET /parking/live`) | 120 | account (not counted in the general limit) |
+
+A `429` response says how long to wait in its `RateLimit` header. Successful sign-ins never count.
 
 ---
 
@@ -53,8 +66,9 @@ Checks the server and its database connection.
 
 ## Authentication
 
-Sign-in and sign-up allow **10 failed attempts per 15 minutes** per IP (then `429`).
-Successful sign-ins don't count, so students sharing the campus Wi-Fi aren't locked out.
+Sign-in and sign-up allow **10 failed attempts per 15 minutes for one email** from one IP, and 100 failed
+attempts for all emails together (then `429`). Successful sign-ins don't count, so students sharing the campus
+Wi-Fi aren't locked out by someone else's typos.
 
 ### `POST /auth/register`
 Creates a **student** or **faculty** account. Admin accounts can't be created here.
@@ -65,11 +79,15 @@ Creates a **student** or **faculty** account. Admin accounts can't be created he
   "lastName": "Dela Cruz",
   "email": "juan@gbox.adnu.edu.ph",
   "schoolId": "2023-12345",
+  "contactNumber": "0917 123 4567",
   "password": "Student-Pass-1!",
   "confirmPassword": "Student-Pass-1!"
 }
 ```
 Rules: school email only (`@adnu.edu.ph` or a subdomain), password 8–72 characters with a letter, a number and a symbol.
+`contactNumber` is **optional** (it can be added later with `PATCH /users/me`). It's needed to receive SMS
+notifications. Any common Philippine mobile format works (`0917 123 4567`, `+63 917-123-4567`, `639171234567`);
+it's saved as `+639171234567`.
 
 → `201 { "user": { ...user }, "message": "Account created. You can now sign in." }`
 → `409` if the email or ID number is already used.
@@ -102,9 +120,11 @@ Returns the signed-in user. → `200 { "user": { ...user } }`, or `401` if not s
   "fullName": "Juan Dela Cruz",
   "email": "juan@gbox.adnu.edu.ph",
   "schoolId": "2023-12345",
+  "contactNumber": "+639171234567",
   "createdAt": "2026-11-04T..."
 }
 ```
+`contactNumber` is `null` when the user hasn't added one. Only the user themselves and admins ever see it.
 
 ---
 
@@ -133,10 +153,13 @@ Example: `fetch(`${api}/users?role=student&q=${encodeURIComponent(search)}&page=
 ## Users
 
 ### `PATCH /users/me` 🔒 any signed-in user
-Edits your own name. Send one or both fields. Email, ID number, role and status can't be changed here.
+Edits your own name and mobile number. Send only the fields that change. Email, ID number, role and status
+can't be changed here.
 ```json
-{ "firstName": "Juan", "lastName": "Dela Cruz" }
+{ "firstName": "Juan", "lastName": "Dela Cruz", "contactNumber": "0917 123 4567" }
 ```
+- `contactNumber`: Philippine mobile number, any common format; saved as `+639XXXXXXXXX`. Send `null` or `""` to
+  remove it (then only emails are sent, no SMS). `400` with `field: "contactNumber"` if it isn't a PH mobile number.
 → `200 { "user": { ...user } }`
 
 ### `GET /users` 🔒 admin
@@ -511,8 +534,9 @@ live.addEventListener('sections', (e) => {
   take those from `GET /parking/map` once).
 - The browser reconnects by itself if the connection drops. Each connection is also closed after 15 minutes and
   reopened, so a signed-out or disabled account stops receiving updates.
-- Use this instead of refreshing on a timer: on shared campus Wi-Fi, many phones share one IP address, and
-  repeated requests would hit the API's rate limit.
+- Use this instead of refreshing on a timer. Reconnecting is fine: the stream isn't counted in the general rate
+  limit (it has its own: 120 opens per account per 15 minutes), so hosting proxies that cut long connections
+  every ~30 seconds don't cause problems.
 - → `401` not signed in. → `429` the same account already has 3 live maps open (close a tab). → `503` the server
   has too many live maps open (try again shortly).
 

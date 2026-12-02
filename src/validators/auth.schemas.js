@@ -12,7 +12,7 @@ import {
   SCHOOL_ID_PATTERN,
   SIGNUP_ROLES,
 } from '../config/constants.js';
-import { personName } from './common.schemas.js';
+import { optionalContactNumber, personName } from './common.schemas.js';
 
 const email = z.string().trim().toLowerCase().max(EMAIL_MAX_LENGTH).pipe(z.email('Enter a valid email address.'));
 
@@ -43,6 +43,8 @@ export const registerSchema = z.object({
   lastName: personName,
   email: schoolEmail,
   schoolId,
+  // Optional: needed only to receive SMS notifications. Can be added later in the profile.
+  contactNumber: optionalContactNumber.optional(),
   password: newPassword,
   confirmPassword: z.string(),
 }).refine((d) => d.password === d.confirmPassword, {
