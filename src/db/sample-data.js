@@ -1,8 +1,9 @@
 // SAMPLE DATA for development and demos:  npm run db:sample
 //
-// Adds fake students, faculty, vehicles, sticker applications and parking activity so the
-// API and the admin screens have something to show. Safe to run again: anything that already
-// exists is skipped, nothing is deleted. It refuses to run when NODE_ENV=production.
+// Adds fake students, faculty, vehicles, sticker applications, the 5 campus parking areas and some
+// parking activity so the API and the campus map have something to show. Safe to run again:
+// anything that already exists is skipped, nothing is deleted. It refuses to run when
+// NODE_ENV=production.
 //
 // Every sample account uses the password below. These are fake accounts: never use this on a
 // database that holds real people.
@@ -33,12 +34,27 @@ const VEHICLES = [
   { owner: 'garcia', plateNumber: 'SAM 5005', type: 'car', make: 'Suzuki', model: 'Ertiga', color: 'Blue', plan: 'expired' },
 ];
 
-// Approximate points around the campus; the capacities are made up.
+// One parking area per campus map section. Each point is inside its section's shape
+// (PARKING_SECTIONS in constants.js); the API works out the section from the location.
+// Sections A and E are faculty only; B, C and D are for students. The database does not check that
+// rule, so the sample parking records below follow it by hand.
 const AREAS = [
-  { name: 'Main Gate Lot', latitude: 13.6218, longitude: 123.1816, capacity: 120, description: 'Open lot just inside the main gate. Sample data.' },
-  { name: 'Library Lot', latitude: 13.6224, longitude: 123.1822, capacity: 60, description: 'Beside the library; mostly faculty parking. Sample data.' },
-  { name: 'Gymnasium Lot', latitude: 13.6209, longitude: 123.1809, capacity: 40, description: 'Behind the gymnasium; overflow parking. Sample data.' },
+  { name: 'Section A Lot', latitude: 13.6315, longitude: 123.18411, capacity: 15, description: 'Road strip south of the Alingal Building (faculty only). Sample data.' },
+  { name: 'Section B Lot', latitude: 13.63174, longitude: 123.18452, capacity: 25, description: 'West road beside the soccer field (students). Sample data.' },
+  { name: 'Section C Lot', latitude: 13.6313, longitude: 123.18525, capacity: 10, description: 'Parking lot beside Coko Cafe (students). Sample data.' },
+  { name: 'Section D Lot', latitude: 13.6299, longitude: 123.18412, capacity: 25, description: 'Parking lot by the Dolan, Phelan and Engineering buildings (students). Sample data.' },
+  { name: 'Section E Lot', latitude: 13.630408, longitude: 123.185121, capacity: 8, description: 'East road strip by the main gate (faculty only). Sample data.' },
 ];
+
+async function ensureArea(data) {
+  const found = await pool.query('SELECT id FROM parking_areas WHERE lower(name) = lower($1)', [data.name]);
+  if (found.rows[0]) return found.rows[0].id;
+  const { rows } = await pool.query(
+    'INSERT INTO parking_areas (name, latitude, longitude, capacity, description) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+    [data.name, data.latitude, data.longitude, data.capacity, data.description],
+  );
+  return rows[0].id;
+}
 
 async function addApplication(vehicle, ownerId, adminId, plan) {
   const existing = await pool.query('SELECT 1 FROM campus_stickers WHERE vehicle_id = $1', [vehicle.id]);
@@ -72,30 +88,34 @@ async function addApplication(vehicle, ownerId, adminId, plan) {
   }
 }
 
-async function addParkingActivity(vehicle, ownerId, areaId, { stillParked }) {
+// Three finished visits on the last three days (in at 7:30, out nine hours later, through the gates),
+// and optionally one visit that is still going. Only for a vehicle with an approved, unexpired sticker.
+async function addParkingActivity(vehicle, ownerId, areaId, gateIds, { stillParked }) {
   const existing = await pool.query('SELECT 1 FROM parking_records WHERE vehicle_id = $1', [vehicle.id]);
   if (existing.rowCount > 0) return;
   const sticker = await pool.query(
-    "SELECT id FROM campus_stickers WHERE vehicle_id = $1 AND status = 'approved'",
+    "SELECT id FROM campus_stickers WHERE vehicle_id = $1 AND status = 'approved' AND expires_at > now()",
     [vehicle.id],
   );
-  const stickerId = sticker.rows[0]?.id ?? null;
+  if (sticker.rowCount === 0) return;
+  const stickerId = sticker.rows[0].id;
+  // The 3 real gates (inserted by schema.sql). If one is missing the record simply has no gate.
+  const gate = (i) => gateIds[i % gateIds.length] ?? null;
 
-  // Three finished visits on the last three days: in at 7:30, out nine hours later.
   for (const daysAgo of [3, 2, 1]) {
     await pool.query(
-      `INSERT INTO parking_records (user_id, vehicle_id, parking_area_id, sticker_id, entered_at, exited_at)
-       VALUES ($1, $2, $3, $4,
-               date_trunc('day', now()) - make_interval(days => $5) + interval '7 hours 30 minutes',
-               date_trunc('day', now()) - make_interval(days => $5) + interval '16 hours 30 minutes')`,
-      [ownerId, vehicle.id, areaId, stickerId, daysAgo],
+      `INSERT INTO parking_records (user_id, vehicle_id, parking_area_id, sticker_id, entry_gate_id, exit_gate_id, entered_at, exited_at)
+       VALUES ($1, $2, $3, $4, $5, $6,
+               date_trunc('day', now()) - make_interval(days => $7) + interval '7 hours 30 minutes',
+               date_trunc('day', now()) - make_interval(days => $7) + interval '16 hours 30 minutes')`,
+      [ownerId, vehicle.id, areaId, stickerId, gate(0), gate(daysAgo), daysAgo],
     );
   }
   if (stillParked) {
     await pool.query(
-      `INSERT INTO parking_records (user_id, vehicle_id, parking_area_id, sticker_id, entered_at)
-       VALUES ($1, $2, $3, $4, now() - interval '2 hours')`,
-      [ownerId, vehicle.id, areaId, stickerId],
+      `INSERT INTO parking_records (user_id, vehicle_id, parking_area_id, sticker_id, entry_gate_id, entered_at)
+       VALUES ($1, $2, $3, $4, $5, now() - interval '2 hours')`,
+      [ownerId, vehicle.id, areaId, stickerId, gate(0)],
     );
   }
 }
@@ -121,20 +141,13 @@ export async function loadSampleData() {
   }
   await pool.query('SELECT expire_stickers()'); // turns the "expired" sample into status expired
 
-  const area = {};
-  for (const data of AREAS) {
-    const found = await pool.query('SELECT id FROM parking_areas WHERE lower(name) = lower($1)', [data.name]);
-    area[data.name] = found.rows[0]?.id
-      ?? (await pool.query(
-        'INSERT INTO parking_areas (name, latitude, longitude, capacity, description) VALUES ($1, $2, $3, $4, $5) RETURNING id',
-        [data.name, data.latitude, data.longitude, data.capacity, data.description],
-      )).rows[0].id;
-    // Sample areas loaded before descriptions existed get one now (never overwrites a description).
-    await pool.query('UPDATE parking_areas SET description = $2 WHERE id = $1 AND description IS NULL', [area[data.name], data.description]);
-  }
+  const gateIds = (await pool.query('SELECT id FROM gates ORDER BY code')).rows.map((r) => r.id);
+  const areaId = {};
+  for (const data of AREAS) areaId[data.name] = await ensureArea(data);
 
-  await addParkingActivity(car['SAM 1001'], person.ana.id, area['Main Gate Lot'], { stillParked: true });
-  await addParkingActivity(car['SAM 4004'], person.delacruz.id, area['Library Lot'], { stillParked: false });
+  // Ana (student) parks in Section B; Dela Cruz (faculty) parks in Section A.
+  await addParkingActivity(car['SAM 1001'], person.ana.id, areaId['Section B Lot'], gateIds, { stillParked: true });
+  await addParkingActivity(car['SAM 4004'], person.delacruz.id, areaId['Section A Lot'], gateIds, { stillParked: false });
 
   const { rows } = await pool.query(`
     SELECT (SELECT count(*)::int FROM users)           AS users,

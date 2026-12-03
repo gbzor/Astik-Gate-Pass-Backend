@@ -1,28 +1,46 @@
 # Database contract (for the database developer)
 
 The backend reads and writes data only through `src/db/index.js`, and only the files in
-`src/services/` call it (controllers go through a service). Right now that file stores
-everything in memory, so it's lost on restart. To connect a real database, replace each function
-body with real queries. Nothing else in the backend needs to change.
+`src/services/` call it (controllers go through a service). That file talks to **PostgreSQL**
+(Supabase or Neon) through the `pg` connection pool. The tables are defined in `src/db/schema.sql`.
+To add a feature, add its functions to `src/db/index.js` (and its tables to `schema.sql`) and
+document them here. Nothing else in the backend needs to change.
 
 **Rules**
 
 1. Keep every function name, its parameters and its return shape. Functions are `async`.
-2. Return plain objects with the **camelCase** field names below. Map `snake_case` columns if you use them.
+2. Return plain objects with the **camelCase** field names below. Map `snake_case` columns (like `toUser()` does).
 3. Return `null` when a single row isn't found.
-4. Use parameterized queries or an ORM. Never build SQL by joining strings with user input.
-5. Store connection details in `.env` (for example `DATABASE_URL`), never in code.
-6. Run `npm test` when you finish.
+4. Parameterized queries only (`$1`, `$2`...). Never build SQL by joining strings with user input.
+   Dynamic column names must come from a fixed whitelist (see `UPDATABLE` in `db/index.js`).
+5. Multi-step writes go in a transaction (`BEGIN` / `COMMIT` / `ROLLBACK` with `pool.connect()`; see `users.create`).
+6. Map Postgres error `23505` (duplicate) to `HttpError(409, ...)`. Never leak raw database errors to the client.
+   When a delete is blocked because other rows still point at it, Postgres 17 and older report `23503`
+   but Postgres 18 reports `23001`. Always check both (`PG_STILL_REFERENCED` in `constants.js`), in code and in tests.
+7. Keep this file plain data access: query in, plain object out. No `req`/`res` and no business rules
+   (for example "only admins can approve" belongs in a service). Data rules that protect integrity
+   (`UNIQUE`, `FOREIGN KEY`, `CHECK`, `NOT NULL`) belong in `schema.sql`.
+8. Only files in `src/services/` import this file. `test/layers.test.js` fails if anything else does.
+9. Store connection details in `.env` (`DATABASE_URL`), never in code. Tests use a separate, empty
+   `TEST_DATABASE_URL`, because they erase all tables.
+10. Run `npm test` before opening a pull request.
 
-Free hosted options with no card required: **Supabase** or **Neon** (Postgres), **Aiven** (MySQL).
-Check the current free-tier limits before choosing.
+### Adding a new table's functions
+
+1. Add the table to `src/db/schema.sql`, after the tables it references.
+2. Add its functions to `src/db/index.js`, grouped under one object (like `users`).
+3. Document the functions and return shapes in this file.
+4. Tell the test owner, who must add the new table to the `TRUNCATE` list in `test/auth.test.js`.
+5. Don't rename existing tables or columns without telling the people whose services use them.
+
+Hosting: free **Neon** or **Supabase** (Postgres), no card required. Check the current free-tier limits.
 
 ## Table: users
 
 | Field | Type | Notes |
 |---|---|---|
 | id | uuid PK | |
-| role | enum `student`, `faculty`, `admin` | |
+| role | enum `student`, `faculty`, `admin`, `guard` | A guard scans sticker QR codes at the gates. Guards are created by an admin, never get an `admin_accounts` row, and don't own vehicles or apply for stickers (the API enforces that; the database does not) |
 | status | enum `active`, `disabled` | Only `active` can sign in |
 | firstName, lastName | varchar(60) | |
 | email | varchar(254) **unique** | Stored lowercase |
@@ -149,8 +167,30 @@ The API queries this table directly (`src/services/parking.service.js`).
 
 `description` was added with `ADD COLUMN IF NOT EXISTS`, so existing databases keep their rows and get the
 column when `schema.sql` is run again. A description longer than 500 characters is refused by Postgres
-(`22001`), so the API should validate the length first. The limit is meant to live in `constants.js` as
-`PARKING_AREA_DESCRIPTION_MAX_LENGTH = 500` (the REST API developer adds it).
+(`22001`), so the API validates the length first. The limit lives in `constants.js` as
+`PARKING_AREA_DESCRIPTION_MAX_LENGTH` (500).
+
+## Table: gates
+
+The 3 campus entrances. These are real campus data, not sample data: `schema.sql` inserts them (safe to
+re-run) and they match `CAMPUS_GATES` in `constants.js`.
+
+| Column | Notes |
+|---|---|
+| id | uuid PK |
+| code | `'1'`, `'2'` or `'3'`, unique |
+| name | varchar(60), not blank (`Gate 1 (Main Gate)`, `Gate 2`, `Gate 3`) |
+| street | varchar(100), optional |
+| latitude, longitude | numeric(9,6); -90 to 90 and -180 to 180 |
+| is_active | boolean, default `true` |
+| created_at, updated_at | timestamptz |
+
+## parking_records: gate columns
+
+`entry_gate_id` and `exit_gate_id` are optional (`NULL` for old rows and for API calls that don't send a
+gate) and reference `gates(id)` with `ON DELETE RESTRICT`. `exit_gate_id` can only be set when `exited_at`
+is set (`records_exit_gate_needs_exit`). `entry_gate_id` is indexed for "cars per gate" reports. A gate
+that records point at can't be deleted.
 
 ## Other tables (created in `src/db/schema.sql`, functions still to come)
 
@@ -166,3 +206,13 @@ column when `schema.sql` is run again. A description longer than 500 characters 
    `schema.sql` there and **erases every table** before each run, so it can be repeated.
 4. Optional sample data for development: `npm run db:sample`. See `docs/DATABASE_STRUCTURE.md` for the
    diagram, every table and the SQL files.
+
+## SSL note
+
+`src/db/index.js` connects with `ssl: { rejectUnauthorized: true }` (hosted databases only; local
+ones skip SSL). This works with Neon. If Supabase fails with "self-signed certificate in
+certificate chain", pass Supabase's CA certificate in `ssl.ca`. Never set `rejectUnauthorized` to `false`.
+
+## Starting over (development only)
+
+`src/db/reset.sql` drops every table. Run it, then `schema.sql`, only on a throwaway database.
