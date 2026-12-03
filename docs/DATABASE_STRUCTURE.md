@@ -17,6 +17,7 @@ erDiagram
   users ||--o{ parking_records : "driver (must own the vehicle)"
   vehicles ||--o{ parking_records : "parks"
   parking_areas ||--o{ parking_records : hosts
+  gates ||--o{ parking_records : "entry and exit gate"
   campus_stickers ||--o{ parking_records : "shown at entry (optional)"
 ```
 
@@ -26,14 +27,15 @@ erDiagram
 
 | Table | What it holds | Key rules |
 |---|---|---|
-| `users` | Students, faculty and admins (the login table) | email unique and lowercase; school ID unique and uppercase; `contact_number` is `+639XXXXXXXXX` or empty |
+| `users` | Students, faculty, admins and guards (the login table; guards are created by an admin) | email unique and lowercase; school ID unique and uppercase; `contact_number` is `+639XXXXXXXXX` or empty |
 | `admin_accounts` | One row per admin user | the linked user's role must be `admin`; sticker reviewers must have a row here |
 | `vehicles` | Vehicles owned by users | plate unique, uppercase, 3-15 characters; type from a fixed list; `is_active` allows deactivating instead of deleting |
 | `campus_stickers` | Sticker applications and the issued stickers | statuses `pending`, `approved`, `rejected`, `expired`; one pending or approved per vehicle; approved needs a number and expiry; rejected needs a reason |
 | `sticker_application_history` | Insert-only audit trail of status changes | filled by triggers; updates and deletes are refused |
 | `sticker_number_counters` | Yearly counter behind automatic numbers like `2026-0001` | locked while counting, so numbers never repeat |
+| `gates` | The 3 campus entrances (codes 1 to 3), inserted by `schema.sql` | code is 1, 2 or 3 and unique; valid latitude and longitude |
 | `parking_areas` | Parking lots with location, capacity and an optional description | name unique ignoring case; capacity above 0; valid latitude and longitude; description (up to 500 characters) can be empty but never blank |
-| `parking_records` | Each time a vehicle enters and leaves an area | `exited_at` empty means still parked; one open record per vehicle; user must own the vehicle; a sticker must belong to that vehicle |
+| `parking_records` | Each time a vehicle enters and leaves an area, with the entry and exit gate when known | `exited_at` empty means still parked; one open record per vehicle; user must own the vehicle; a sticker must belong to that vehicle |
 
 ## How the relationships protect the data
 

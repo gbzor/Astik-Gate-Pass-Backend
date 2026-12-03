@@ -7,6 +7,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { CAMPUS_GATES, PG_STILL_REFERENCED } from '../config/constants.js';
 
 const testDb = process.env.TEST_DATABASE_URL;
 if (!testDb) {
@@ -31,6 +32,13 @@ const NOT_NULL = '23502';
 const refuses = (code, sql, params = [], constraint) => assert.rejects(
   pool.query(sql, params),
   (err) => err.code === code && (constraint === undefined || err.constraint === constraint),
+);
+
+// A DELETE that Postgres blocks because other rows still point at it (ON DELETE RESTRICT).
+// Postgres 17 and older report 23503; Postgres 18 reports 23001. Accept both, like the API does.
+const refusesDelete = (sql, params = []) => assert.rejects(
+  pool.query(sql, params),
+  (err) => PG_STILL_REFERENCED.includes(err.code),
 );
 
 const ids = {};
@@ -59,6 +67,9 @@ const newArea = (name, capacity = 10) => pool.query(
   'INSERT INTO parking_areas (name, latitude, longitude, capacity) VALUES ($1, 13.62, 123.18, $2) RETURNING id',
   [name, capacity],
 ).then((r) => r.rows[0].id);
+
+// The 3 real gates are inserted by schema.sql (never erased by these tests), so look them up.
+const gateId = (code) => pool.query('SELECT id FROM gates WHERE code = $1', [code]).then((r) => r.rows[0].id);
 
 const newApplication = (vehicleId, applicantId) => pool.query(
   'INSERT INTO campus_stickers (vehicle_id, applicant_id) VALUES ($1, $2) RETURNING id',
@@ -95,8 +106,8 @@ test('users: school ID must be unique and uppercase', async () => {
   await refuses(CHECK, "INSERT INTO users (role, first_name, last_name, email, school_id, password_hash) VALUES ('student','A','B','a2@adnu.edu.ph','f-0001','h')", [], 'users_school_id_uppercase');
 });
 
-test('users: role and status only accept the allowed values; names can\'t be blank', async () => {
-  await refuses(CHECK, "INSERT INTO users (role, first_name, last_name, email, school_id, password_hash) VALUES ('guard','A','B','r1@adnu.edu.ph','U-R1','h')");
+test('users: role (student, faculty, admin, guard) and status only accept the allowed values; names can\'t be blank', async () => {
+  await refuses(CHECK, "INSERT INTO users (role, first_name, last_name, email, school_id, password_hash) VALUES ('visitor','A','B','r1@adnu.edu.ph','U-R1','h')");
   await refuses(CHECK, "INSERT INTO users (role, status, first_name, last_name, email, school_id, password_hash) VALUES ('student','banned','A','B','r2@adnu.edu.ph','U-R2','h')");
   await refuses(CHECK, "INSERT INTO users (role, first_name, last_name, email, school_id, password_hash) VALUES ('student','  ','B','r3@adnu.edu.ph','U-R3','h')");
   await refuses(NOT_NULL, "INSERT INTO users (role, first_name, last_name, email, school_id) VALUES ('student','A','B','r4@adnu.edu.ph','U-R4')");
@@ -139,7 +150,7 @@ test('vehicles: plate is unique, uppercase and well-formed; type is from the lis
 });
 
 test('vehicles: a user who owns vehicles can\'t be deleted', async () => {
-  await refuses(FK, 'DELETE FROM users WHERE id = $1', [ids.ana]);
+  await refusesDelete('DELETE FROM users WHERE id = $1', [ids.ana]);
 });
 
 // -------------------------------------------------------- campus_stickers
@@ -211,7 +222,7 @@ test('stickers: a sticker number can\'t be used twice or be blank', async () => 
 test('stickers: a vehicle with sticker applications can\'t be deleted', async () => {
   const car = await newVehicle(ids.ana, 'STK 888');
   await newApplication(car, ids.ana);
-  await refuses(FK, 'DELETE FROM vehicles WHERE id = $1', [car]);
+  await refusesDelete('DELETE FROM vehicles WHERE id = $1', [car]);
 });
 
 // ---------------------------------------------------------- parking_areas
@@ -236,6 +247,83 @@ test('parking_areas: description is optional, never blank, and at most 500 chara
   await refuses('22001', 'INSERT INTO parking_areas (name, latitude, longitude, capacity, description) VALUES ($1, 1, 1, 5, $2)',
     ['Long Lot', 'x'.repeat(501)]); // 501 characters: value too long
   await refuses(CHECK, "UPDATE parking_areas SET description = '' WHERE name = 'Described Lot A'");
+});
+
+// ----------------------------------------------- guard role
+test('users: a guard can be inserted (and has no admin account)', async () => {
+  const guard = await newUser('guard');
+  assert.equal((await pool.query('SELECT role FROM users WHERE id = $1', [guard])).rows[0].role, 'guard');
+  assert.equal((await pool.query('SELECT 1 FROM admin_accounts WHERE user_id = $1', [guard])).rowCount, 0);
+});
+
+test('users: an unknown role is still refused by the CHECK (23514)', async () => {
+  await refuses(CHECK, "INSERT INTO users (role, first_name, last_name, email, school_id, password_hash) VALUES ('visitor','A','B','v1@adnu.edu.ph','U-V1','h')", [], 'users_role_check');
+});
+
+test('admin_accounts: a guard can never be an admin account, and admin_accounts.role stays admin only', async () => {
+  const guard = await newUser('guard');
+  await refuses(FK, 'INSERT INTO admin_accounts (user_id) VALUES ($1)', [guard]); // user's role is guard, not admin
+  await refuses(CHECK, "INSERT INTO admin_accounts (user_id, role) VALUES ($1, 'guard')", [guard]); // role column must be 'admin'
+  await refuses(FK, "UPDATE users SET role = 'guard' WHERE id = $1", [ids.admin]); // an admin can't be turned into a guard while it has an admin account
+});
+
+// ------------------------------------------------------ gates
+test('gates: the 3 real gates exist and match CAMPUS_GATES in constants.js', async () => {
+  const { rows } = await pool.query('SELECT code, name, street, latitude::float AS lat, longitude::float AS lng, is_active FROM gates ORDER BY code');
+  assert.deepEqual(rows, CAMPUS_GATES.map((g) => ({
+    code: g.code, name: g.name, street: g.street, lat: g.location[1], lng: g.location[0], is_active: true,
+  })));
+});
+
+test('gates: running schema.sql again does not duplicate them', async () => {
+  const sql = await readFile(new URL('../db/schema.sql', import.meta.url), 'utf8');
+  await pool.query(sql);
+  await pool.query(sql);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM gates')).rows[0].n, 3);
+});
+
+test('gates: code is 1, 2 or 3 and unique; name, latitude and longitude are validated', async () => {
+  await refuses(UNIQUE, "INSERT INTO gates (code, name, latitude, longitude) VALUES ('1', 'Again', 1, 1)");
+  for (const bad of ['0', '4', 'A', '']) {
+    await refuses(CHECK, "INSERT INTO gates (code, name, latitude, longitude) VALUES ($1, 'Gate X', 1, 1)", [bad]);
+  }
+  await refuses(CHECK, "UPDATE gates SET name = '   ' WHERE code = '1'");
+  await refuses(CHECK, "UPDATE gates SET latitude = 91 WHERE code = '1'");
+  await refuses(CHECK, "UPDATE gates SET longitude = -181 WHERE code = '1'");
+  await refuses(NOT_NULL, "UPDATE gates SET latitude = NULL WHERE code = '1'");
+});
+
+// -------------------------------- parking_records to gates
+test('parking_records gates: optional, an unknown gate is refused, a real gate works', async () => {
+  const gate = await gateId('2');
+  const car = await newVehicle(ids.ana, 'GAT 111');
+  const insert = (entry, exit, exitedAt) => pool.query(
+    `INSERT INTO parking_records (user_id, vehicle_id, parking_area_id, entry_gate_id, exit_gate_id, exited_at)
+     VALUES ($1, $2, $3, $4, $5, ${exitedAt})`,
+    [ids.ana, car, ids.lot, entry, exit],
+  );
+  await refuses(FK, 'INSERT INTO parking_records (user_id, vehicle_id, parking_area_id, entry_gate_id) VALUES ($1, $2, $3, gen_random_uuid())', [ids.ana, car, ids.lot]);
+  await refuses(FK, 'INSERT INTO parking_records (user_id, vehicle_id, parking_area_id, exited_at, exit_gate_id) VALUES ($1, $2, $3, now(), gen_random_uuid())', [ids.ana, car, ids.lot]);
+  await insert(null, null, 'NULL'); // a record without gates (old style) is fine
+  await pool.query('UPDATE parking_records SET exited_at = now(), exit_gate_id = $2 WHERE vehicle_id = $1 AND exited_at IS NULL', [car, gate]);
+  await insert(gate, null, 'NULL'); // a new visit with an entry gate
+  await pool.query('UPDATE parking_records SET exited_at = now() WHERE vehicle_id = $1 AND exited_at IS NULL', [car]);
+});
+
+test('parking_records: an exit gate without an exit time is refused (CHECK)', async () => {
+  const gate = await gateId('3');
+  const car = await newVehicle(ids.ana, 'GAT 222');
+  await refuses(CHECK,
+    'INSERT INTO parking_records (user_id, vehicle_id, parking_area_id, exit_gate_id) VALUES ($1, $2, $3, $4)',
+    [ids.ana, car, ids.lot, gate], 'records_exit_gate_needs_exit');
+  await pool.query('INSERT INTO parking_records (user_id, vehicle_id, parking_area_id) VALUES ($1, $2, $3)', [ids.ana, car, ids.lot]);
+  await refuses(CHECK, 'UPDATE parking_records SET exit_gate_id = $2 WHERE vehicle_id = $1 AND exited_at IS NULL', [car, gate], 'records_exit_gate_needs_exit');
+  await pool.query('UPDATE parking_records SET exited_at = now() WHERE vehicle_id = $1', [car]);
+});
+
+test('gates: a gate that records use can\'t be deleted', async () => {
+  const gate = await gateId('2'); // used by the records above
+  await refusesDelete('DELETE FROM gates WHERE id = $1', [gate]);
 });
 
 // -------------------------------------------------------- parking_records
@@ -281,8 +369,8 @@ test('parking_records: areas and vehicles with parking history can\'t be deleted
   const area = await newArea('History Lot');
   const car = await newVehicle(ids.ana, 'PRK 555');
   await pool.query('INSERT INTO parking_records (user_id, vehicle_id, parking_area_id) VALUES ($1, $2, $3)', [ids.ana, car, area]);
-  await refuses(FK, 'DELETE FROM parking_areas WHERE id = $1', [area]);
-  await refuses(FK, 'DELETE FROM vehicles WHERE id = $1', [car]);
+  await refusesDelete('DELETE FROM parking_areas WHERE id = $1', [area]);
+  await refusesDelete('DELETE FROM vehicles WHERE id = $1', [car]);
 });
 
 // --------------------------------------------------------------- bookkeeping

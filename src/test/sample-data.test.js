@@ -34,7 +34,7 @@ after(async () => {
 
 test('sample data loads and creates the expected records', async () => {
   const counts = await loadSampleData();
-  assert.deepEqual(counts, { users: 6, vehicles: 6, stickers: 5, parking_areas: 3, parking_records: 7 });
+  assert.deepEqual(counts, { users: 6, vehicles: 6, stickers: 5, parking_areas: 5, parking_records: 7 });
 });
 
 test('the sample has students, faculty and an admin with an admin account', async () => {
@@ -60,6 +60,70 @@ test('sample parking activity has finished visits and exactly one vehicle still 
   assert.equal((await one('SELECT count(*)::int AS n FROM parking_records WHERE exited_at IS NOT NULL')).n, 6);
 });
 
+// The 5 map sections, identified by the sample area's coordinates and capacity (see docs/API.md).
+const SECTIONS = [
+  { code: 'A', lat: '13.631500', lng: '123.184110', capacity: 15, roles: ['faculty'] },
+  { code: 'B', lat: '13.631740', lng: '123.184520', capacity: 25, roles: ['student'] },
+  { code: 'C', lat: '13.631300', lng: '123.185250', capacity: 10, roles: ['student'] },
+  { code: 'D', lat: '13.629900', lng: '123.184120', capacity: 25, roles: ['student'] },
+  { code: 'E', lat: '13.630408', lng: '123.185121', capacity: 8, roles: ['faculty'] },
+];
+const sectionOf = (area) => SECTIONS.find((s) => s.lat === area.latitude && s.lng === area.longitude);
+
+test('the 5 section lots exist, at the right place and with the right capacity', async () => {
+  const areas = (await pool.query("SELECT name, latitude::text AS latitude, longitude::text AS longitude, capacity FROM parking_areas WHERE name LIKE 'Section _ Lot' ORDER BY name")).rows;
+  assert.equal(areas.length, 5);
+  for (const area of areas) {
+    const section = sectionOf(area);
+    assert.ok(section, `${area.name} is not at one of the 5 section coordinates`);
+    assert.equal(area.capacity, section.capacity, `${area.name} capacity`);
+    assert.equal(area.name, `Section ${section.code} Lot`);
+  }
+  assert.equal((await one("SELECT count(*)::int AS n FROM parking_areas WHERE name LIKE 'Section _ Lot' AND description NOT LIKE '%Sample data.'")).n, 0);
+});
+
+test('no student car is parked in A or E and no faculty car in B, C or D (open or finished visits)', async () => {
+  const records = (await pool.query(
+    `SELECT u.role, a.latitude::text AS latitude, a.longitude::text AS longitude
+       FROM parking_records r
+       JOIN users u ON u.id = r.user_id
+       JOIN parking_areas a ON a.id = r.parking_area_id`)).rows;
+  assert.ok(records.length > 0);
+  for (const record of records) {
+    const section = sectionOf(record);
+    assert.ok(section, 'a sample parking record is outside the 5 section lots');
+    assert.ok(section.roles.includes(record.role), `${record.role} car parked in section ${section.code}`);
+  }
+});
+
+test('sample parked cars respect capacity, one open record per vehicle, and an approved unexpired sticker', async () => {
+  const over = await one(
+    `SELECT count(*)::int AS n FROM (
+       SELECT a.id FROM parking_areas a JOIN parking_records r ON r.parking_area_id = a.id AND r.exited_at IS NULL
+        GROUP BY a.id, a.capacity HAVING count(*) > a.capacity) x`);
+  assert.equal(over.n, 0);
+  const doubled = await one('SELECT count(*)::int AS n FROM (SELECT vehicle_id FROM parking_records WHERE exited_at IS NULL GROUP BY vehicle_id HAVING count(*) > 1) x');
+  assert.equal(doubled.n, 0);
+  const unsticked = await one(
+    `SELECT count(*)::int AS n FROM parking_records r
+       LEFT JOIN campus_stickers s ON s.id = r.sticker_id AND s.status = 'approved' AND s.expires_at > now()
+      WHERE s.id IS NULL`);
+  assert.equal(unsticked.n, 0);
+});
+
+test('sample parking records use the real gates', async () => {
+  assert.equal((await one('SELECT count(*)::int AS n FROM parking_records WHERE entry_gate_id IS NULL')).n, 0);
+  assert.equal((await one('SELECT count(*)::int AS n FROM parking_records WHERE exited_at IS NOT NULL AND exit_gate_id IS NULL')).n, 0);
+});
+
+test('databases that already have the old sample areas keep them (nothing is deleted)', async () => {
+  await pool.query("INSERT INTO parking_areas (name, latitude, longitude, capacity) VALUES ('Main Gate Lot', 13.6218, 123.1816, 120)");
+  const counts = await loadSampleData();
+  assert.equal(counts.parking_areas, 6); // 5 section lots + the old one
+  assert.equal((await one("SELECT count(*)::int AS n FROM parking_areas WHERE name = 'Main Gate Lot'")).n, 1);
+  await pool.query("DELETE FROM parking_areas WHERE name = 'Main Gate Lot'");
+});
+
 test('every sample parking area has a description', async () => {
   assert.equal((await one('SELECT count(*)::int AS n FROM parking_areas WHERE description IS NULL')).n, 0);
 });
@@ -72,5 +136,5 @@ test('every sticker application has history rows', async () => {
 
 test('loading the sample data again adds nothing', async () => {
   const again = await loadSampleData();
-  assert.deepEqual(again, { users: 6, vehicles: 6, stickers: 5, parking_areas: 3, parking_records: 7 });
+  assert.deepEqual(again, { users: 6, vehicles: 6, stickers: 5, parking_areas: 5, parking_records: 7 });
 });

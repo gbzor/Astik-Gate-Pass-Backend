@@ -1,6 +1,6 @@
 -- Astik Gate Pass: schema with relationships + constraints (Postgres 13+).
 -- Tables are created in dependency order. Safe to re-run on a FRESH database.
--- If an older version of this file was already run, run reset.sql first
+-- If an older version of this file was already run, run reset.sql first (dev only, deletes data)
 -- (CREATE TABLE IF NOT EXISTS silently skips tables that already exist).
 
 -- NOTE: values copied from src/config/constants.js are marked "constants.js: NAME" below. SQL can't
@@ -16,7 +16,7 @@ $$ LANGUAGE plpgsql;
 -- 1. USERS ------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS users (
   id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  role            VARCHAR(10)  NOT NULL CHECK (role IN ('student', 'faculty', 'admin')), -- constants.js: ROLES
+  role            VARCHAR(10)  NOT NULL CHECK (role IN ('student', 'faculty', 'admin', 'guard')), -- constants.js: ROLES
   status          VARCHAR(10)  NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')), -- constants.js: USER_STATUSES (default = USER_STATUS.ACTIVE)
   first_name      VARCHAR(60)  NOT NULL CHECK (btrim(first_name) <> ''), -- constants.js: NAME_MAX_LENGTH
   last_name       VARCHAR(60)  NOT NULL CHECK (btrim(last_name) <> ''), -- constants.js: NAME_MAX_LENGTH
@@ -34,6 +34,26 @@ CREATE TABLE IF NOT EXISTS users (
   -- Lets other tables prove "this user really is an admin" (see admin_accounts).
   CONSTRAINT users_id_role_key UNIQUE (id, role)
 );
+
+-- Databases created before the 'guard' role existed have the old 3-value role CHECK. Find it by its
+-- definition (not by guessing its name) and replace it, only if 'guard' is missing from it.
+-- Guards are created by an admin through the API; they never get an admin_accounts row (see below).
+DO $$
+DECLARE
+  old_check TEXT;
+BEGIN
+  SELECT conname INTO old_check
+    FROM pg_constraint
+   WHERE conrelid = 'users'::regclass AND contype = 'c'
+     AND pg_get_constraintdef(oid) ~ '\mrole\M'
+     AND pg_get_constraintdef(oid) NOT LIKE '%guard%'
+   LIMIT 1;
+  IF old_check IS NOT NULL THEN
+    EXECUTE format('ALTER TABLE users DROP CONSTRAINT %I', old_check);
+    ALTER TABLE users ADD CONSTRAINT users_role_check
+      CHECK (role IN ('student', 'faculty', 'admin', 'guard')); -- constants.js: ROLES
+  END IF;
+END $$;
 
 -- 2. ADMIN ACCOUNTS ---------------------------------------------------------
 -- Extra details for admins. Login stays in users (role = 'admin').
@@ -71,6 +91,27 @@ CREATE TABLE IF NOT EXISTS vehicles (
 ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;
 CREATE INDEX IF NOT EXISTS idx_vehicles_owner ON vehicles(owner_id);
 
+-- 3b. GATES -------------------------------------------------------------------
+-- The three campus entrances. Real campus data, not sample data: the rows are inserted below.
+CREATE TABLE IF NOT EXISTS gates (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  code        VARCHAR(2)   NOT NULL UNIQUE CHECK (code IN ('1', '2', '3')),
+  name        VARCHAR(60)  NOT NULL CHECK (btrim(name) <> ''),
+  street      VARCHAR(100),
+  latitude    NUMERIC(9,6) NOT NULL CHECK (latitude  BETWEEN -90  AND 90),
+  longitude   NUMERIC(9,6) NOT NULL CHECK (longitude BETWEEN -180 AND 180),
+  is_active   BOOLEAN      NOT NULL DEFAULT TRUE,
+  created_at  TIMESTAMPTZ  NOT NULL DEFAULT now(),
+  updated_at  TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+
+-- constants.js: CAMPUS_GATES (change both together). ON CONFLICT makes re-running harmless.
+INSERT INTO gates (code, name, street, latitude, longitude) VALUES
+  ('1', 'Gate 1 (Main Gate)', 'Pedro Santos Street / Ateneo Avenue', 13.630218, 123.185542),
+  ('2', 'Gate 2',             'Santa Cruz Street',                   13.629732, 123.183422),
+  ('3', 'Gate 3',             'Queborac Street',                     13.632596, 123.184557)
+ON CONFLICT (code) DO NOTHING;
+
 -- 4. PARKING AREAS ----------------------------------------------------------
 CREATE TABLE IF NOT EXISTS parking_areas (
   id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -85,8 +126,7 @@ CREATE TABLE IF NOT EXISTS parking_areas (
 -- Optional text about the area (for example "Next to the library, 2 levels").
 -- Added with ADD COLUMN IF NOT EXISTS so databases created earlier upgrade without losing rows.
 -- The CHECK is part of the same statement, so it is added only together with the column.
--- constants.js: PARKING_AREA_DESCRIPTION_MAX_LENGTH = 500 (VARCHAR(500) below). That constant does not
--- exist yet: the REST API developer adds it, then this note is true.
+-- constants.js: PARKING_AREA_DESCRIPTION_MAX_LENGTH = 500 (VARCHAR(500) below).
 ALTER TABLE parking_areas
   ADD COLUMN IF NOT EXISTS description VARCHAR(500)
   CHECK (description IS NULL OR btrim(description) <> '');
@@ -291,6 +331,22 @@ CREATE INDEX IF NOT EXISTS idx_records_area_open
 CREATE INDEX IF NOT EXISTS idx_records_user    ON parking_records(user_id);
 CREATE INDEX IF NOT EXISTS idx_records_vehicle ON parking_records(vehicle_id);
 
+-- Which gate the car came in and went out through. Nullable: old rows, and API calls that don't send
+-- a gate, stay valid.
+ALTER TABLE parking_records
+  ADD COLUMN IF NOT EXISTS entry_gate_id UUID REFERENCES gates(id) ON DELETE RESTRICT,
+  ADD COLUMN IF NOT EXISTS exit_gate_id  UUID REFERENCES gates(id) ON DELETE RESTRICT;
+CREATE INDEX IF NOT EXISTS idx_records_entry_gate ON parking_records(entry_gate_id); -- "cars per gate" reports
+-- An exit gate only makes sense once the car has left.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                  WHERE conname = 'records_exit_gate_needs_exit' AND conrelid = 'parking_records'::regclass) THEN
+    ALTER TABLE parking_records ADD CONSTRAINT records_exit_gate_needs_exit
+      CHECK (exit_gate_id IS NULL OR exited_at IS NOT NULL);
+  END IF;
+END $$;
+
 -- updated_at triggers -------------------------------------------------------
 DROP TRIGGER IF EXISTS trg_users_updated ON users;
 CREATE TRIGGER trg_users_updated BEFORE UPDATE ON users
@@ -300,6 +356,9 @@ CREATE TRIGGER trg_vehicles_updated BEFORE UPDATE ON vehicles
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 DROP TRIGGER IF EXISTS trg_parking_areas_updated ON parking_areas;
 CREATE TRIGGER trg_parking_areas_updated BEFORE UPDATE ON parking_areas
+  FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+DROP TRIGGER IF EXISTS trg_gates_updated ON gates;
+CREATE TRIGGER trg_gates_updated BEFORE UPDATE ON gates
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 DROP TRIGGER IF EXISTS trg_stickers_updated ON campus_stickers;
 CREATE TRIGGER trg_stickers_updated BEFORE UPDATE ON campus_stickers
