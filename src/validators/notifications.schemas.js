@@ -10,7 +10,9 @@ import {
   ANNOUNCEMENT_TITLE_MIN_LENGTH,
   NOTIFICATION_CHANNEL,
   NOTIFICATION_CHANNELS,
+  NOTIFICATION_RECIPIENT_FILTER_MAX_LENGTH,
   NOTIFICATION_STATUSES,
+  PAGE_NUMBER_MAX,
   PAGE_SIZE_DEFAULT,
   PAGE_SIZE_MAX,
 } from '../config/constants.js';
@@ -19,8 +21,10 @@ import {
 export const listNotificationsQuery = z.object({
   status: z.enum(NOTIFICATION_STATUSES).optional(),
   channel: z.enum(NOTIFICATION_CHANNELS).optional(),
-  recipient: z.string().trim().optional(),
-  page: z.coerce.number().int().min(1).default(1),
+  recipient: z.string().trim()
+    .max(NOTIFICATION_RECIPIENT_FILTER_MAX_LENGTH, `Use ${NOTIFICATION_RECIPIENT_FILTER_MAX_LENGTH} characters or fewer.`)
+    .optional(),
+  page: z.coerce.number().int().min(1).max(PAGE_NUMBER_MAX).default(1),
   limit: z.coerce.number().int().min(1).max(PAGE_SIZE_MAX).default(PAGE_SIZE_DEFAULT),
 });
 

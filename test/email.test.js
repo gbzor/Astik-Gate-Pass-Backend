@@ -2,9 +2,12 @@
 // Tests for the email service in development (console) mode and validation/failure cases.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { EMAIL_MODE, NOTIFICATION_TIMEOUT_MS } from '../src/config/constants.js';
 
 // Ensure test environment uses console mode (empty SMTP_HOST)
 process.env.NODE_ENV = 'test';
+process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret-that-is-at-least-32-characters-long';
+process.env.DATABASE_URL = process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/astik_test';
 process.env.SMTP_HOST = '';
 
 const { maskEmail, sendEmail } = await import('../src/services/email.service.js');
@@ -23,7 +26,9 @@ test('sendEmail prints to console when SMTP_HOST is empty', async () => {
     text: 'Your account has been registered.',
   });
   assert.equal(result.success, true);
-  assert.equal(result.mode, 'console');
+  assert.equal(result.mode, EMAIL_MODE.CONSOLE);
+  assert.equal(EMAIL_MODE.SMTP, 'smtp');
+  assert.ok(NOTIFICATION_TIMEOUT_MS > 0);
 });
 
 test('sendEmail skips gracefully when recipient is missing', async () => {

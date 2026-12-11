@@ -4,6 +4,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   ACTIVITY_TYPE,
+  ANNOUNCEMENT_SEND_CONCURRENCY,
+  ANNOUNCEMENT_STATUS_SENDING,
   ANNOUNCEMENT_TARGET,
   MEMBER_ROLES,
   NOTIFICATION_CHANNEL,
@@ -13,7 +15,9 @@ import {
   USER_STATUS,
 } from '../config/constants.js';
 import { pool, users } from '../db/index.js';
+import { runInBackground } from '../utils/background.js';
 import { HttpError } from '../utils/httpError.js';
+import { maskContacts } from '../utils/mask.js';
 import { dispatchEmail, dispatchSms } from './notifications.service.js';
 
 // Escapes special characters to prevent HTML injection in email templates.
@@ -68,10 +72,17 @@ function emailLayout(title, contentHtml) {
 }
 
 // Notifies applicant when their sticker application is submitted (status: pending).
-export async function notifyStickerSubmitted(application) {
+export async function notifyStickerSubmitted(
+  application,
+  {
+    findUser = users.findById,
+    dispatchEmailFn = dispatchEmail,
+    dispatchSmsFn = dispatchSms,
+  } = {},
+) {
   try {
     if (!application?.applicantId) return;
-    const applicant = await users.findById(application.applicantId);
+    const applicant = await findUser(application.applicantId);
     if (!applicant?.email) return;
 
     const firstName = applicant.firstName || 'Applicant';
@@ -95,7 +106,7 @@ export async function notifyStickerSubmitted(application) {
     );
 
     const appId = application.id || 'unknown';
-    await dispatchEmail({
+    await dispatchEmailFn({
       to: applicant.email,
       subject,
       text,
@@ -107,7 +118,7 @@ export async function notifyStickerSubmitted(application) {
     if (applicant.contactNumber) {
       const plateTag = plate !== 'N/A' ? ` (${plate})` : '';
       const message = `Astik Pass: Sticker app${plateTag} submitted and is pending review. Check your university email for details.`;
-      await dispatchSms({
+      await dispatchSmsFn({
         to: applicant.contactNumber,
         message,
         deduplicationKey: `sticker-submitted:${appId}:sms`,
@@ -115,15 +126,22 @@ export async function notifyStickerSubmitted(application) {
       });
     }
   } catch (err) {
-    console.error('[notify] Failed to send sticker submitted notification:', err.message);
+    console.error('[notify] Failed to send sticker submitted notification:', maskContacts(err?.message));
   }
 }
 
 // Notifies applicant when their sticker application is approved (status: approved).
-export async function notifyStickerApproved(application) {
+export async function notifyStickerApproved(
+  application,
+  {
+    findUser = users.findById,
+    dispatchEmailFn = dispatchEmail,
+    dispatchSmsFn = dispatchSms,
+  } = {},
+) {
   try {
     if (!application?.applicantId) return;
-    const applicant = await users.findById(application.applicantId);
+    const applicant = await findUser(application.applicantId);
     if (!applicant?.email) return;
 
     const firstName = applicant.firstName || 'Applicant';
@@ -153,7 +171,7 @@ export async function notifyStickerApproved(application) {
     );
 
     const appId = application.id || STICKER_STATUS.APPROVED;
-    await dispatchEmail({
+    await dispatchEmailFn({
       to: applicant.email,
       subject,
       text,
@@ -165,7 +183,7 @@ export async function notifyStickerApproved(application) {
     if (applicant.contactNumber) {
       const plateTag = plate !== 'N/A' ? ` (${plate})` : '';
       const message = `Astik Pass: Sticker app${plateTag} is APPROVED! Sticker #${stickerNum}, valid until ${manilaExpiry}. Claim at Security Office.`;
-      await dispatchSms({
+      await dispatchSmsFn({
         to: applicant.contactNumber,
         message,
         deduplicationKey: `sticker-approved:${appId}:sms`,
@@ -173,15 +191,22 @@ export async function notifyStickerApproved(application) {
       });
     }
   } catch (err) {
-    console.error('[notify] Failed to send sticker approved notification:', err.message);
+    console.error('[notify] Failed to send sticker approved notification:', maskContacts(err?.message));
   }
 }
 
 // Notifies applicant when their sticker application is rejected (status: rejected).
-export async function notifyStickerRejected(application) {
+export async function notifyStickerRejected(
+  application,
+  {
+    findUser = users.findById,
+    dispatchEmailFn = dispatchEmail,
+    dispatchSmsFn = dispatchSms,
+  } = {},
+) {
   try {
     if (!application?.applicantId) return;
-    const applicant = await users.findById(application.applicantId);
+    const applicant = await findUser(application.applicantId);
     if (!applicant?.email) return;
 
     const firstName = applicant.firstName || 'Applicant';
@@ -207,7 +232,7 @@ export async function notifyStickerRejected(application) {
     );
 
     const appId = application.id || STICKER_STATUS.REJECTED;
-    await dispatchEmail({
+    await dispatchEmailFn({
       to: applicant.email,
       subject,
       text,
@@ -223,7 +248,7 @@ export async function notifyStickerRejected(application) {
         ? `${reason.slice(0, maxReasonChars - 3)}...`
         : reason;
       const message = `Astik Pass: Sticker app${plateTag} not approved. Reason: ${shortReason}. Check your AdNU email.`;
-      await dispatchSms({
+      await dispatchSmsFn({
         to: applicant.contactNumber,
         message,
         deduplicationKey: `sticker-rejected:${appId}:sms`,
@@ -231,15 +256,23 @@ export async function notifyStickerRejected(application) {
       });
     }
   } catch (err) {
-    console.error('[notify] Failed to send sticker rejected notification:', err.message);
+    console.error('[notify] Failed to send sticker rejected notification:', maskContacts(err?.message));
   }
 }
 
 // Notifies applicant when their sticker is approaching expiration (e.g. 3 months or 1 month remaining).
-export async function notifyStickerExpiring(application, monthsRemaining) {
+export async function notifyStickerExpiring(
+  application,
+  monthsRemaining,
+  {
+    findUser = users.findById,
+    dispatchEmailFn = dispatchEmail,
+    dispatchSmsFn = dispatchSms,
+  } = {},
+) {
   try {
     if (!application?.applicantId) return;
-    const applicant = await users.findById(application.applicantId);
+    const applicant = await findUser(application.applicantId);
     if (!applicant?.email) return;
 
     const firstName = applicant.firstName || 'Applicant';
@@ -284,7 +317,7 @@ export async function notifyStickerExpiring(application, monthsRemaining) {
     );
 
     const appId = application.id || 'expiring';
-    await dispatchEmail({
+    await dispatchEmailFn({
       to: applicant.email,
       subject,
       text,
@@ -298,7 +331,7 @@ export async function notifyStickerExpiring(application, monthsRemaining) {
       const message = isUrgent
         ? `Astik Pass: URGENT: Sticker${plateTag} expires in 1 mo on ${manilaExpiry}. Renew now on portal to maintain campus access.`
         : `Astik Pass: Sticker${plateTag} expires in 3 mos on ${manilaExpiry}. Please prepare renewal requirements on the portal.`;
-      await dispatchSms({
+      await dispatchSmsFn({
         to: applicant.contactNumber,
         message,
         deduplicationKey: `sticker-expiring:${appId}:${monthsRemaining}:sms`,
@@ -306,7 +339,7 @@ export async function notifyStickerExpiring(application, monthsRemaining) {
       });
     }
   } catch (err) {
-    console.error('[notify] Failed to send sticker expiring notification:', err.message);
+    console.error('[notify] Failed to send sticker expiring notification:', maskContacts(err?.message));
   }
 }
 
@@ -344,7 +377,6 @@ export function buildAnnouncementTemplates({ title, message, categoryLabel, reci
     <p style="font-size: 13px; color: #4a5568; margin-bottom: 0;">For questions, please visit the Security &amp; Safety Office or check the Astik Gate Pass portal.</p>`,
   );
 
-  // Build concise SMS strictly within SMS_MAX_LENGTH (160 chars).
   const compactBody = `${title}: ${String(message).replace(/\s+/g, ' ').trim()}`;
   const prefix = 'Astik Notice: ';
   const maxBodyLen = SMS_MAX_LENGTH - prefix.length;
@@ -408,6 +440,19 @@ function toRecipient(row) {
   };
 }
 
+function countByCategory(recipients) {
+  const byCategory = {
+    [ROLE.STUDENT]: 0,
+    [ROLE.FACULTY]: 0,
+  };
+  for (const user of recipients) {
+    if (byCategory[user.role] !== undefined) {
+      byCategory[user.role] += 1;
+    }
+  }
+  return byCategory;
+}
+
 // Sends an admin announcement to all members, a role category (student/faculty), or selected users.
 export async function sendAdminAnnouncement(
   {
@@ -417,11 +462,13 @@ export async function sendAdminAnnouncement(
     target = ANNOUNCEMENT_TARGET.ALL,
     userIds = [],
     channels = [NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.SMS],
+    announcementId = randomUUID(),
   },
   {
     findRecipients = resolveAnnouncementRecipients,
     dispatchEmailFn = dispatchEmail,
     dispatchSmsFn = dispatchSms,
+    concurrency = ANNOUNCEMENT_SEND_CONCURRENCY,
   } = {},
 ) {
   const { recipients, skippedUserIds } = await findRecipients({ target, userIds });
@@ -431,7 +478,6 @@ export async function sendAdminAnnouncement(
   }
 
   const categoryLabel = getAnnouncementCategoryLabel(target);
-  const announcementId = randomUUID();
   const contentHash = createHash('sha256')
     .update(`${target}|${title}|${message}`)
     .digest('hex')
@@ -440,67 +486,70 @@ export async function sendAdminAnnouncement(
   const sendEmailEnabled = channels.includes(NOTIFICATION_CHANNEL.EMAIL);
   const sendSmsEnabled = channels.includes(NOTIFICATION_CHANNEL.SMS);
 
+  const byCategory = countByCategory(recipients);
+
   let sentCount = 0;
   let failedCount = 0;
   let suppressedCount = 0;
   let skippedSmsCount = 0;
 
-  const byCategory = {
-    [ROLE.STUDENT]: 0,
-    [ROLE.FACULTY]: 0,
-  };
+  const queue = [...recipients];
+  const workerCount = Math.max(1, Math.min(concurrency, queue.length || 1));
 
-  for (const user of recipients) {
-    if (byCategory[user.role] !== undefined) {
-      byCategory[user.role] += 1;
-    }
+  async function worker() {
+    while (queue.length > 0) {
+      const user = queue.shift();
+      if (!user) break;
 
-    const { subject, text, html, smsMessage } = buildAnnouncementTemplates({
-      title,
-      message,
-      categoryLabel,
-      recipientName: user.firstName || 'Member',
-    });
-
-    const metadata = {
-      announcementId,
-      event: 'admin_announcement',
-      target,
-      recipientId: user.id,
-      recipientRole: user.role,
-      sentBy: actor?.id ?? null,
-    };
-
-    if (sendEmailEnabled && user.email) {
-      const emailRes = await dispatchEmailFn({
-        to: user.email,
-        subject,
-        text,
-        html,
-        deduplicationKey: `announcement:${contentHash}:${user.id}:${NOTIFICATION_CHANNEL.EMAIL}`,
-        metadata,
+      const { subject, text, html, smsMessage } = buildAnnouncementTemplates({
+        title,
+        message,
+        categoryLabel,
+        recipientName: user.firstName || 'Member',
       });
-      if (emailRes?.suppressed) suppressedCount += 1;
-      else if (emailRes?.success) sentCount += 1;
-      else failedCount += 1;
-    }
 
-    if (sendSmsEnabled) {
-      if (!user.contactNumber) {
-        skippedSmsCount += 1;
-      } else {
-        const smsRes = await dispatchSmsFn({
-          to: user.contactNumber,
-          message: smsMessage,
-          deduplicationKey: `announcement:${contentHash}:${user.id}:${NOTIFICATION_CHANNEL.SMS}`,
+      const metadata = {
+        announcementId,
+        event: 'admin_announcement',
+        target,
+        recipientId: user.id,
+        recipientRole: user.role,
+        sentBy: actor?.id ?? null,
+      };
+
+      if (sendEmailEnabled && user.email) {
+        const emailRes = await dispatchEmailFn({
+          to: user.email,
+          subject,
+          text,
+          html,
+          deduplicationKey: `announcement:${contentHash}:${user.id}:${NOTIFICATION_CHANNEL.EMAIL}`,
           metadata,
         });
-        if (smsRes?.suppressed) suppressedCount += 1;
-        else if (smsRes?.success) sentCount += 1;
+        if (emailRes?.suppressed) suppressedCount += 1;
+        else if (emailRes?.success) sentCount += 1;
         else failedCount += 1;
+      }
+
+      if (sendSmsEnabled) {
+        if (!user.contactNumber) {
+          skippedSmsCount += 1;
+        } else {
+          const smsRes = await dispatchSmsFn({
+            to: user.contactNumber,
+            message: smsMessage,
+            deduplicationKey: `announcement:${contentHash}:${user.id}:${NOTIFICATION_CHANNEL.SMS}`,
+            metadata,
+          });
+          if (smsRes?.suppressed) suppressedCount += 1;
+          else if (smsRes?.success) sentCount += 1;
+          else failedCount += 1;
+        }
       }
     }
   }
+
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
   return {
     announcementId,
@@ -514,5 +563,43 @@ export async function sendAdminAnnouncement(
     suppressedCount,
     skippedSmsCount,
     skippedUserIds,
+  };
+}
+
+// Resolves recipients synchronously, then dispatches the announcement in the background.
+export async function startAdminAnnouncement(args, deps = {}) {
+  const findRecipients = deps.findRecipients ?? resolveAnnouncementRecipients;
+  const target = args.target ?? ANNOUNCEMENT_TARGET.ALL;
+  const found = await findRecipients({ target, userIds: args.userIds ?? [] });
+
+  if (target === ANNOUNCEMENT_TARGET.SELECTED && found.recipients.length === 0) {
+    throw new HttpError(404, 'No active recipients found for the selected user IDs.');
+  }
+
+  const announcementId = randomUUID();
+  const byCategory = countByCategory(found.recipients);
+  const channels = args.channels ?? [NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.SMS];
+
+  const job = sendAdminAnnouncement(
+    { ...args, announcementId },
+    { ...deps, findRecipients: async () => found },
+  ).then((summary) => {
+    console.log(
+      `[notify] Announcement ${announcementId} finished: ${summary.sentCount} sent, ${summary.failedCount} failed, ${summary.suppressedCount} duplicates skipped, ${summary.skippedSmsCount} without a mobile number.`,
+    );
+    return summary;
+  });
+
+  runInBackground(job, `announcement ${announcementId}`);
+
+  return {
+    announcementId,
+    status: ANNOUNCEMENT_STATUS_SENDING,
+    target,
+    categoryLabel: getAnnouncementCategoryLabel(target),
+    channels,
+    totalRecipients: found.recipients.length,
+    byCategory,
+    skippedUserIds: found.skippedUserIds,
   };
 }

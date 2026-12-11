@@ -3,15 +3,25 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ANNOUNCEMENT_STATUS_SENDING,
+  ANNOUNCEMENT_TARGET,
   DAY_MS,
   SMS_MAX_LENGTH,
+  SMS_PROVIDER,
   STICKER_RENEWAL_REMINDER_MONTHS,
   STICKER_VALIDITY_YEARS,
 } from '../src/config/constants.js';
 
 process.env.NODE_ENV = 'test';
+process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret-that-is-at-least-32-characters-long';
+process.env.DATABASE_URL = process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/astik_test';
 process.env.SMTP_HOST = '';
-process.env.SMS_PROVIDER = 'console';
+process.env.SMS_PROVIDER = SMS_PROVIDER.CONSOLE;
+
+const { maskContacts } = await import('../src/utils/mask.js');
+const { runInBackground } = await import('../src/utils/background.js');
+const { useMemoryStoreOnly } = await import('../src/services/notifications.service.js');
+useMemoryStoreOnly();
 
 const {
   escapeHtml,
@@ -20,6 +30,7 @@ const {
   notifyStickerApproved,
   notifyStickerRejected,
   notifyStickerExpiring,
+  startAdminAnnouncement,
 } = await import('../src/services/notify.service.js');
 
 const {
@@ -97,4 +108,76 @@ test('renewal reminder SMS templates stay within 160 characters', () => {
   assert.ok(sms3Mo.length <= SMS_MAX_LENGTH, `3-month SMS (${sms3Mo.length}) exceeded ${SMS_MAX_LENGTH}`);
   assert.ok(sms1Mo.length <= SMS_MAX_LENGTH, `1-month SMS (${sms1Mo.length}) exceeded ${SMS_MAX_LENGTH}`);
   assert.deepEqual(STICKER_RENEWAL_REMINDER_MONTHS, [3, 1]);
+});
+
+
+test('maskContacts hides all emails and PH mobile numbers and caps length', () => {
+  const masked = maskContacts('550 <juan.cruz@adnu.edu.ph> unknown; To +639171234567 or 09171234567');
+  assert.ok(!masked.includes('juan.cruz@adnu.edu.ph'));
+  assert.ok(!masked.includes('+639171234567'));
+  assert.ok(!masked.includes('09171234567'));
+
+  assert.equal(maskContacts('x'.repeat(50), 10).length, 10);
+  assert.equal(maskContacts(null), null);
+});
+
+test('runInBackground catches rejected promises and masks sensitive details in logs', async () => {
+  const logs = [];
+  const origError = console.error;
+  console.error = (...args) => logs.push(args.map(String).join(' '));
+  try {
+    runInBackground(Promise.reject(new Error('Failed for +639171234567')), 'test-job');
+    await new Promise((r) => setTimeout(r, 10));
+    const joined = logs.join('\n');
+    assert.ok(joined.includes('[background] test-job failed:'));
+    assert.ok(!joined.includes('+639171234567'));
+  } finally {
+    console.error = origError;
+  }
+});
+
+test('startAdminAnnouncement returns status sending immediately and throws 404 for selected with no matches', async () => {
+  const res = await startAdminAnnouncement(
+    {
+      actor: { id: 'admin-1' },
+      title: 'Immediate Return Test',
+      message: 'This runs in the background.',
+      target: ANNOUNCEMENT_TARGET.STUDENT,
+    },
+    {
+      findRecipients: async () => ({
+        recipients: [
+          {
+            id: 'stu-1',
+            role: 'student',
+            firstName: 'Ana',
+            email: 'ana@gbox.adnu.edu.ph',
+            contactNumber: null,
+          },
+        ],
+        skippedUserIds: [],
+      }),
+      dispatchEmailFn: async () => ({ success: true }),
+    },
+  );
+
+  assert.equal(res.status, ANNOUNCEMENT_STATUS_SENDING);
+  assert.equal(res.totalRecipients, 1);
+  assert.ok(res.announcementId);
+
+  await assert.rejects(
+    () => startAdminAnnouncement(
+      {
+        actor: { id: 'admin-1' },
+        title: 'No Matches',
+        message: 'Body text here.',
+        target: ANNOUNCEMENT_TARGET.SELECTED,
+        userIds: ['33333333-3333-4333-8333-333333333333'],
+      },
+      {
+        findRecipients: async () => ({ recipients: [], skippedUserIds: ['33333333-3333-4333-8333-333333333333'] }),
+      },
+    ),
+    (err) => err.status === 404,
+  );
 });

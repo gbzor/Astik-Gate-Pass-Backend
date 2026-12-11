@@ -32,7 +32,10 @@ const {
   clearMemoryHistory,
   listNotifications,
   getNotificationStats,
+  useMemoryStoreOnly,
 } = await import('../src/services/notifications.service.js');
+
+useMemoryStoreOnly();
 
 const SAMPLE_STUDENT = {
   id: '11111111-1111-4111-8111-111111111111',
