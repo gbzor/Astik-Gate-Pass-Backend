@@ -6,22 +6,25 @@
 // NODE_ENV=production.
 //
 // Every sample account uses the password below. These are fake accounts: never use this on a
-// database that holds real people.
+// database that holds real people. From the command line it also refuses any database that isn't on this PC.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import bcrypt from 'bcryptjs';
 import { BCRYPT_COST } from '../config/constants.js';
 import { pool, users, vehicles } from './index.js';
 
-export const SAMPLE_PASSWORD = 'Sample-Pass-123!';
+// A fake demo password shared by every sample account. It is written here on purpose; real accounts never use it.
+export const SAMPLE_PASSWORD = 'Sample-Pass-123!'; // nosemgrep
 
 const PEOPLE = [
   { key: 'admin', role: 'admin', firstName: 'Sample', lastName: 'Admin', email: 'sample.admin@adnu.edu.ph', schoolId: 'ADMIN-SAMPLE', contactNumber: '+639170000000' },
-  { key: 'ana', role: 'student', firstName: 'Ana', lastName: 'Reyes', email: 'ana.reyes@gbox.adnu.edu.ph', schoolId: '2023-10001', contactNumber: '+639170000001' },
-  { key: 'ben', role: 'student', firstName: 'Ben', lastName: 'Cruz', email: 'ben.cruz@gbox.adnu.edu.ph', schoolId: '2023-10002', contactNumber: '+639170000002' },
-  { key: 'carla', role: 'student', firstName: 'Carla', lastName: 'Santos', email: 'carla.santos@gbox.adnu.edu.ph', schoolId: '2022-20031', contactNumber: '+639170000003' },
-  { key: 'delacruz', role: 'faculty', firstName: 'Miguel', lastName: 'Dela Cruz', email: 'miguel.delacruz@adnu.edu.ph', schoolId: 'F-0101', contactNumber: '+639170000004' },
-  { key: 'garcia', role: 'faculty', firstName: 'Lorna', lastName: 'Garcia', email: 'lorna.garcia@adnu.edu.ph', schoolId: 'F-0102', contactNumber: '+639170000005' },
+  { key: 'ana', role: 'student', firstName: 'Ana', lastName: 'Reyes', email: 'ana.reyes@gbox.adnu.edu.ph', schoolId: '2023-10001', contactNumber: '+639170000001', program: 'BSIT', yearLevel: '3rd Year' },
+  { key: 'ben', role: 'student', firstName: 'Ben', lastName: 'Cruz', email: 'ben.cruz@gbox.adnu.edu.ph', schoolId: '2023-10002', contactNumber: '+639170000002', program: 'BSIT', yearLevel: '3rd Year' },
+  { key: 'carla', role: 'student', firstName: 'Carla', lastName: 'Santos', email: 'carla.santos@gbox.adnu.edu.ph', schoolId: '2022-20031', contactNumber: '+639170000003', program: 'BSIT', yearLevel: '4th Year' },
+  { key: 'delacruz', role: 'faculty', firstName: 'Miguel', lastName: 'Dela Cruz', email: 'miguel.delacruz@adnu.edu.ph', schoolId: 'F-0101', contactNumber: '+639170000004', department: 'College of Computer Studies', position: 'Assistant Professor' },
+  { key: 'garcia', role: 'faculty', firstName: 'Lorna', lastName: 'Garcia', email: 'lorna.garcia@adnu.edu.ph', schoolId: 'F-0102', contactNumber: '+639170000005', department: 'College of Computer Studies', position: 'Instructor' },
+  // Guards may use any email; they are created by an admin and never apply for stickers.
+  { key: 'guard', role: 'guard', firstName: 'Ramon', lastName: 'Bautista', email: 'guard.gate1@example.com', schoolId: 'GUARD-0001', contactNumber: '+639170000006' },
 ];
 
 // plan = what happens to the vehicle's sticker application.
@@ -128,6 +131,13 @@ export async function loadSampleData() {
     person[data.key] = (await users.findByEmail(data.email))
       ?? (await users.create({ ...data, passwordHash, status: 'active' }));
   }
+  // An admin confirms the role of faculty and guards (students are not checked). Unverified faculty
+  // can't apply for a sticker, so the sample ones are verified here.
+  for (const key of Object.keys(person)) {
+    if ((person[key].role === 'faculty' || person[key].role === 'guard') && person[key].roleVerifiedAt === null) {
+      person[key] = await users.update(person[key].id, { roleVerifiedAt: new Date(), roleVerifiedBy: person.admin.id });
+    }
+  }
 
   const car = {};
   for (const data of VEHICLES) {
@@ -163,6 +173,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try {
     if (process.env.NODE_ENV === 'production') {
       throw new Error('Refusing to add sample data while NODE_ENV=production.');
+    }
+    // Every sample account shares the password written in this file, so it must never land on the real
+    // (Supabase) database. Only a database on this PC is allowed, unless it is explicitly a throwaway demo.
+    const host = new URL(process.env.DATABASE_URL).hostname;
+    if (!['localhost', '127.0.0.1'].includes(host) && process.env.ALLOW_SAMPLE_DATA !== 'true') {
+      throw new Error(`Refusing to add sample data to ${host}: it isn't a database on this PC. If it is a throwaway demo database, run again with ALLOW_SAMPLE_DATA=true.`);
     }
     const counts = await loadSampleData();
     console.log('[db:sample] sample data ready:', counts);

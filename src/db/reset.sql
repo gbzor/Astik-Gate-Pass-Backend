@@ -7,6 +7,10 @@
 -- ===========================================================================
 
 -- Child tables first, so foreign keys don't block the drops (CASCADE covers the rest).
+DROP TABLE IF EXISTS rate_limit_hits CASCADE;
+DROP TABLE IF EXISTS revoked_tokens CASCADE;
+DROP TABLE IF EXISTS application_documents CASCADE;
+DROP TABLE IF EXISTS notification_history CASCADE;
 DROP TABLE IF EXISTS parking_records CASCADE;
 DROP TABLE IF EXISTS gates CASCADE;
 DROP TABLE IF EXISTS sticker_application_history CASCADE;
