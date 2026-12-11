@@ -23,3 +23,9 @@ coverage/
 *.log
 .DS_Store
 Thumbs.db
+
+# Uploaded documents (local storage driver): personal data, never commit
+uploads/
+
+# Vercel CLI project link
+.vercel/
