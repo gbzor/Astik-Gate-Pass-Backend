@@ -12,6 +12,7 @@ import { maskContacts, maskEmail } from '../utils/mask.js';
 export { maskEmail };
 
 let transporter = null;
+const EMAIL_FORMAT = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // Creates or returns the cached Nodemailer transporter with timeout protections.
 function getTransporter() {
@@ -40,7 +41,10 @@ export async function sendEmail({ to, subject, text, html }) {
     console.warn('[email] Skipped: recipient email address is missing.');
     return { success: false, error: 'Recipient email missing' };
   }
-
+ if (typeof to !== 'string' || !EMAIL_FORMAT.test(to)) {
+    console.warn(`[email] Skipped: invalid recipient email format (${maskEmail(to)}).`);
+    return { success: false, error: 'Invalid email format' };
+  }
   const maskedRecipient = maskEmail(to);
 
   // Free local development mode: logs to console if SMTP is not configured.
