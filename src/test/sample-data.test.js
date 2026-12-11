@@ -34,14 +34,14 @@ after(async () => {
 
 test('sample data loads and creates the expected records', async () => {
   const counts = await loadSampleData();
-  assert.deepEqual(counts, { users: 6, vehicles: 6, stickers: 5, parking_areas: 5, parking_records: 7 });
+  assert.deepEqual(counts, { users: 7, vehicles: 6, stickers: 5, parking_areas: 5, parking_records: 7 });
 });
 
 test('the sample has students, faculty and an admin with an admin account', async () => {
   const roles = await pool.query('SELECT role, count(*)::int AS n FROM users GROUP BY role ORDER BY role');
-  assert.deepEqual(roles.rows, [{ role: 'admin', n: 1 }, { role: 'faculty', n: 2 }, { role: 'student', n: 3 }]);
-  assert.equal((await one('SELECT count(*)::int AS n FROM admin_accounts')).n, 1);
-  assert.equal((await one("SELECT count(*)::int AS n FROM users WHERE contact_number ~ '^\\+639[0-9]{9}$'")).n, 6);
+  assert.deepEqual(roles.rows, [{ role: 'admin', n: 1 }, { role: 'faculty', n: 2 }, { role: 'guard', n: 1 }, { role: 'student', n: 3 }]);
+  assert.equal((await one('SELECT count(*)::int AS n FROM admin_accounts')).n, 1); // the guard has none
+  assert.equal((await one("SELECT count(*)::int AS n FROM users WHERE contact_number ~ '^\\+639[0-9]{9}$'")).n, 7);
 });
 
 test('the sample covers every sticker status, and approved stickers got automatic numbers', async () => {
@@ -124,6 +124,25 @@ test('databases that already have the old sample areas keep them (nothing is del
   await pool.query("DELETE FROM parking_areas WHERE name = 'Main Gate Lot'");
 });
 
+test('no faculty or guard is left unverified (role_verified_at is set, by the admin)', async () => {
+  const unverified = await one("SELECT count(*)::int AS n FROM users WHERE role IN ('faculty', 'guard') AND role_verified_at IS NULL");
+  assert.equal(unverified.n, 0);
+  const verifier = await one("SELECT count(*)::int AS n FROM users u JOIN users a ON a.id = u.role_verified_by WHERE a.role = 'admin' AND u.role IN ('faculty', 'guard')");
+  assert.equal(verifier.n, 3);
+});
+
+test('students have a program and year level; faculty have a department and position', async () => {
+  const rows = (await pool.query(
+    `SELECT email, program, year_level, department, faculty_position FROM users
+      WHERE role IN ('student', 'faculty') ORDER BY email`)).rows;
+  const by = Object.fromEntries(rows.map((r) => [r.email, r]));
+  assert.deepEqual([by['ana.reyes@gbox.adnu.edu.ph'].program, by['ana.reyes@gbox.adnu.edu.ph'].year_level], ['BSIT', '3rd Year']);
+  assert.deepEqual([by['ben.cruz@gbox.adnu.edu.ph'].program, by['ben.cruz@gbox.adnu.edu.ph'].year_level], ['BSIT', '3rd Year']);
+  assert.deepEqual([by['carla.santos@gbox.adnu.edu.ph'].program, by['carla.santos@gbox.adnu.edu.ph'].year_level], ['BSIT', '4th Year']);
+  assert.deepEqual([by['miguel.delacruz@adnu.edu.ph'].department, by['miguel.delacruz@adnu.edu.ph'].faculty_position], ['College of Computer Studies', 'Assistant Professor']);
+  assert.deepEqual([by['lorna.garcia@adnu.edu.ph'].department, by['lorna.garcia@adnu.edu.ph'].faculty_position], ['College of Computer Studies', 'Instructor']);
+});
+
 test('every sample parking area has a description', async () => {
   assert.equal((await one('SELECT count(*)::int AS n FROM parking_areas WHERE description IS NULL')).n, 0);
 });
@@ -136,5 +155,5 @@ test('every sticker application has history rows', async () => {
 
 test('loading the sample data again adds nothing', async () => {
   const again = await loadSampleData();
-  assert.deepEqual(again, { users: 6, vehicles: 6, stickers: 5, parking_areas: 5, parking_records: 7 });
+  assert.deepEqual(again, { users: 7, vehicles: 6, stickers: 5, parking_areas: 5, parking_records: 7 });
 });

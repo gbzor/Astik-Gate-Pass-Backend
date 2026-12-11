@@ -47,7 +47,18 @@ Hosting: free **Neon** or **Supabase** (Postgres), no card required. Check the c
 | schoolId | varchar(20) **unique** | Student ID or Employee ID, stored uppercase |
 | passwordHash | text | bcrypt hash. Never return it from the API |
 | contactNumber | varchar(13), nullable | Philippine mobile in the format `+639XXXXXXXXX`. Agreed with the SMS developer. Not sent to the frontend yet (`publicUser` is a whitelist) |
+| roleVerifiedAt | timestamptz, nullable | When an admin confirmed the account's role (students and faculty share one email domain). `NULL` = not confirmed yet. Unverified faculty can't apply for a sticker (the API enforces it). Returned as an ISO string |
+| roleVerifiedBy | uuid, nullable, references `users(id)` | The admin who confirmed it. Set to `NULL` if that admin is deleted |
+| program | varchar(20), nullable | Students: for example `BSIT`. Never blank when set |
+| yearLevel | varchar(10), nullable | Students: for example `3rd Year`. Column `year_level` |
+| department | varchar(80), nullable | Faculty: for example `College of Computer Studies` |
+| position | varchar(40), nullable | Faculty: for example `Instructor`. The column is **`faculty_position`**, so it isn't confused with `admin_accounts.position` |
+| licenseNumber | varchar(20), nullable | Driver's licence (personal data): 5 to 20 capital letters, digits or dashes. `users.update` saves it in capitals. Column `license_number` |
 | createdAt, updatedAt | timestamptz | |
+
+NULL is allowed in the profile columns so admins, guards and older accounts stay valid; the API requires them
+per role. `users.create` saves `roleVerifiedAt`, `roleVerifiedBy`, `program`, `yearLevel`, `department` and
+`position`; `users.update` can change all seven new fields (`licenseNumber` is set only through `update`).
 
 ## Functions in `src/db/index.js`
 
@@ -192,6 +203,46 @@ gate) and reference `gates(id)` with `ON DELETE RESTRICT`. `exit_gate_id` can on
 is set (`records_exit_gate_needs_exit`). `entry_gate_id` is indexed for "cars per gate" reports. A gate
 that records point at can't be deleted.
 
+## campus_stickers.allowed_days
+
+`allowed_days SMALLINT[]`: the ISO days of the week the sticker may **enter** campus (1 = Monday ... 7 = Sunday,
+campus time). The admin chooses them on approval. `NULL` = every day. When set it holds 1 to 7 numbers, each
+from 1 to 7. The API reads and writes this column directly.
+
+## Tables the API queries directly (no functions in `db/index.js`)
+
+| Table | Holds | Key rules |
+|---|---|---|
+| `notification_history` | Every email and SMS sent: `pending`, then `sent` or `failed` | `channel` is `email` or `sms`; `status` is `pending`, `sent` or `failed`; `attempts` 0 or more. Before this, the SMS/email service created the table itself when it first ran; now `schema.sql` owns it. A table that already exists is kept as it is (so it may lack the CHECKs) |
+| `application_documents` | The 4 files an applicant uploads. The file is in storage; `storage_key` is its random name there | `type` is `drivers_license`, `official_receipt`, `school_id` or `certificate_of_registration`; one file per type per application (`documents_one_per_type`); `mime_type` is PDF, JPEG or PNG; `size_bytes` 1 to 4 MB; `storage_key` unique, only `0-9 a-f / -`. An application with files can't be deleted |
+| `revoked_tokens` | IDs (`jti`) of login tokens that were signed out, until they expire, so logout works on every server copy | `jti` is a unique UUID. A daily job (the API) deletes expired rows |
+| `rate_limit_hits` | Request counts for the rate limits, shared by every server copy | `key` is a 64-character SHA-256 hash (no IP or email); `hits` 0 or more. `UNLOGGED`: faster, and a crash only resets the limits |
+
+## Supabase lockdown (row level security)
+
+Supabase publishes every table in the `public` schema through its own REST "Data API". With row level security
+(RLS) off, anyone with the project's public `anon` key could read or change our tables, including password
+hashes. The last section of `schema.sql` turns RLS **on** for every table in `public` (with no policies) and,
+only where the Supabase roles `anon` and `authenticated` exist, revokes their privileges. Our API connects as
+the table **owner**, and owners skip RLS (we do not use `FORCE ROW LEVEL SECURITY`), so nothing changes for the
+API. On a normal local Postgres the roles don't exist and the block just turns RLS on. It runs every time
+`schema.sql` runs, so tables added later are covered the next time you migrate. Never turn on
+`FORCE ROW LEVEL SECURITY`: it would lock the API out of its own tables.
+
+## Deploying on Vercel + Supabase
+
+- Use the **Transaction pooler** connection string (port 6543) as `DATABASE_URL` on Vercel. Run migrations
+  from your PC with the **Session pooler** string (port 5432), then put your local database back in `.env`.
+- `DATABASE_CA_CERT`: Supabase signs its certificate with its own authority. Paste the certificate **text**
+  (Database settings, SSL configuration) into this variable. `src/db/index.js` adds it to the trusted list.
+  `rejectUnauthorized` stays `true`.
+- `DB_POOL_MAX`: the most connections each server copy keeps open. Use **3** on Vercel, where several short-lived
+  copies share the database's connection limit (`DB_POOL_MAX_CONNECTIONS` in `constants.js` is the default).
+  On Vercel idle connections are closed after 5 seconds instead of 10.
+- Never run `npm run db:sample` or `npm test` against Supabase: sample accounts share one password and the tests
+  erase every table. `db:sample` refuses any database that isn't on this PC unless `ALLOW_SAMPLE_DATA=true`
+  (only for a throwaway demo database).
+
 ## Other tables (created in `src/db/schema.sql`, functions still to come)
 
 `admin_accounts` (one row per admin user; created automatically by `users.create` for role `admin`),
@@ -210,8 +261,9 @@ that records point at can't be deleted.
 ## SSL note
 
 `src/db/index.js` connects with `ssl: { rejectUnauthorized: true }` (hosted databases only; local
-ones skip SSL). This works with Neon. If Supabase fails with "self-signed certificate in
-certificate chain", pass Supabase's CA certificate in `ssl.ca`. Never set `rejectUnauthorized` to `false`.
+ones skip SSL). This works with Neon. Supabase signs its certificate with its own authority: if it fails with
+"self-signed certificate in certificate chain", set `DATABASE_CA_CERT` (see "Deploying on Vercel + Supabase").
+Never set `rejectUnauthorized` to `false`.
 
 ## Starting over (development only)
 

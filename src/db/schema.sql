@@ -55,6 +55,28 @@ BEGIN
   END IF;
 END $$;
 
+-- 1b. ROLE VERIFICATION -------------------------------------------------------
+-- Students and faculty share one email domain, so the role is chosen at sign-up and an admin
+-- confirms it. NULL = not confirmed yet. Unverified faculty can't apply for a sticker (the API
+-- enforces it). role_verified_by is the admin who confirmed; it is cleared if that user is deleted.
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS role_verified_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS role_verified_by UUID REFERENCES users(id) ON DELETE SET NULL;
+
+-- 1c. PROFILE DETAILS ---------------------------------------------------------
+-- Students give program + year level, faculty give department + position, at sign-up. NULL is allowed
+-- so admins, guards and older accounts stay valid (the API requires them per role).
+-- The column is faculty_position, not position, so it can't be confused with admin_accounts.position.
+-- license_number is the driver's licence (personal data).
+-- constants.js: PROGRAMS, YEAR_LEVELS, DEPARTMENTS, FACULTY_POSITIONS, LICENSE_NUMBER_* (the API checks the
+-- allowed values; the database only refuses blanks and a badly formed licence number).
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS program          VARCHAR(20) CHECK (program IS NULL OR btrim(program) <> ''),
+  ADD COLUMN IF NOT EXISTS year_level       VARCHAR(10) CHECK (year_level IS NULL OR btrim(year_level) <> ''),
+  ADD COLUMN IF NOT EXISTS department       VARCHAR(80) CHECK (department IS NULL OR btrim(department) <> ''),
+  ADD COLUMN IF NOT EXISTS faculty_position VARCHAR(40) CHECK (faculty_position IS NULL OR btrim(faculty_position) <> ''),
+  ADD COLUMN IF NOT EXISTS license_number   VARCHAR(20) CHECK (license_number IS NULL OR license_number ~ '^[A-Z0-9-]{5,20}$');
+
 -- 2. ADMIN ACCOUNTS ---------------------------------------------------------
 -- Extra details for admins. Login stays in users (role = 'admin').
 CREATE TABLE IF NOT EXISTS admin_accounts (
@@ -173,6 +195,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_stickers_one_open_per_vehicle
 CREATE INDEX IF NOT EXISTS idx_stickers_applicant ON campus_stickers(applicant_id);
 CREATE INDEX IF NOT EXISTS idx_stickers_status    ON campus_stickers(status);
 CREATE INDEX IF NOT EXISTS idx_stickers_reviewer  ON campus_stickers(reviewed_by);
+
+-- Which days of the week the sticker may ENTER campus: ISO numbers (1 = Monday ... 7 = Sunday, campus time).
+-- The admin chooses them on approval. NULL = every day. constants.js: WEEK_DAYS
+ALTER TABLE campus_stickers
+  ADD COLUMN IF NOT EXISTS allowed_days SMALLINT[]
+  CHECK (allowed_days IS NULL OR (cardinality(allowed_days) BETWEEN 1 AND 7
+                                  AND allowed_days <@ ARRAY[1, 2, 3, 4, 5, 6, 7]::SMALLINT[]));
 
 -- 5b. STICKER LIFECYCLE: expiry, history, automatic numbering ---------------
 -- Status flow:  pending -> approved -> expired      pending -> rejected
@@ -347,6 +376,65 @@ BEGIN
   END IF;
 END $$;
 
+-- 7. NOTIFICATION HISTORY -----------------------------------------------------
+-- Every email and SMS the system sends (pending -> sent or failed). The SMS/email service used to
+-- create this table itself at runtime with these same columns; now schema.sql owns it, and
+-- IF NOT EXISTS keeps a table that already exists.
+-- constants.js: NOTIFICATION_CHANNELS (channel), NOTIFICATION_STATUSES (status)
+CREATE TABLE IF NOT EXISTS notification_history (
+  id                 UUID PRIMARY KEY,
+  recipient          VARCHAR(255) NOT NULL,
+  channel            VARCHAR(10)  NOT NULL CHECK (channel IN ('email', 'sms')),
+  status             VARCHAR(10)  NOT NULL CHECK (status IN ('pending', 'sent', 'failed')),
+  subject            VARCHAR(255),
+  message            TEXT,
+  deduplication_key  VARCHAR(255),
+  attempts           INTEGER      NOT NULL DEFAULT 1 CHECK (attempts >= 0),
+  error              TEXT,
+  created_at         TIMESTAMPTZ  NOT NULL DEFAULT now(),
+  sent_at            TIMESTAMPTZ,
+  failed_at          TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_notif_hist_status  ON notification_history(status);
+CREATE INDEX IF NOT EXISTS idx_notif_hist_dedup   ON notification_history(deduplication_key, created_at);
+CREATE INDEX IF NOT EXISTS idx_notif_hist_created ON notification_history(created_at DESC);
+
+-- 8. APPLICATION DOCUMENTS ----------------------------------------------------
+-- The 4 files an applicant uploads (driver's licence, official receipt, school ID, certificate of
+-- registration). The file itself is in storage; storage_key is its random name there. One file per
+-- type per application (uploading again replaces it). constants.js: DOCUMENT_TYPE
+CREATE TABLE IF NOT EXISTS application_documents (
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  application_id  UUID         NOT NULL REFERENCES campus_stickers(id) ON DELETE RESTRICT,
+  type            VARCHAR(30)  NOT NULL
+                  CHECK (type IN ('drivers_license', 'official_receipt', 'school_id', 'certificate_of_registration')),
+  storage_key     VARCHAR(200) NOT NULL UNIQUE CHECK (storage_key ~ '^[0-9a-f/-]+$'),
+  mime_type       VARCHAR(30)  NOT NULL CHECK (mime_type IN ('application/pdf', 'image/jpeg', 'image/png')),
+  size_bytes      INTEGER      NOT NULL CHECK (size_bytes BETWEEN 1 AND 4194304), -- 4 MB
+  uploaded_by     UUID         NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  created_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
+  CONSTRAINT documents_one_per_type UNIQUE (application_id, type)
+);
+
+-- 9. SIGNED-OUT LOGIN TOKENS ----------------------------------------------------
+-- A login token stays valid until it expires, even after logout. Its ID (jti) is kept here until
+-- then, so logout works on EVERY server copy. Expired rows are deleted by a daily job (the API does that).
+CREATE TABLE IF NOT EXISTS revoked_tokens (
+  jti         UUID PRIMARY KEY,
+  expires_at  TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expiry ON revoked_tokens(expires_at);
+
+-- 10. RATE-LIMIT COUNTERS ---------------------------------------------------------
+-- Request counts for the rate limits, shared by every server copy. key is a SHA-256 hash (no IP or
+-- email stored). UNLOGGED: faster, and losing it in a crash only resets the limits.
+CREATE UNLOGGED TABLE IF NOT EXISTS rate_limit_hits (
+  key       CHAR(64)    PRIMARY KEY,
+  hits      INTEGER     NOT NULL CHECK (hits >= 0),
+  reset_at  TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rate_limit_reset ON rate_limit_hits(reset_at);
+
 -- updated_at triggers -------------------------------------------------------
 DROP TRIGGER IF EXISTS trg_users_updated ON users;
 CREATE TRIGGER trg_users_updated BEFORE UPDATE ON users
@@ -363,3 +451,26 @@ CREATE TRIGGER trg_gates_updated BEFORE UPDATE ON gates
 DROP TRIGGER IF EXISTS trg_stickers_updated ON campus_stickers;
 CREATE TRIGGER trg_stickers_updated BEFORE UPDATE ON campus_stickers
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- 11. SUPABASE LOCKDOWN ----------------------------------------------------------
+-- Supabase publishes every table in the "public" schema through its own REST "Data API". With row level
+-- security (RLS) off, anyone holding the project's public "anon" key could read or change our tables,
+-- including password hashes. Our API connects as the table OWNER, and owners skip RLS (we do NOT use
+-- FORCE ROW LEVEL SECURITY), so turning RLS on with no policies blocks the Data API and changes nothing
+-- for our API. The REVOKE part runs only where the Supabase roles exist, so this block also runs without
+-- errors on a normal local Postgres. Safe to re-run.
+DO $$
+DECLARE
+  t RECORD;
+BEGIN
+  FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
+    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t.tablename);
+  END LOOP;
+
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon')
+     AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    REVOKE ALL ON ALL TABLES    IN SCHEMA public FROM anon, authenticated;
+    REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM anon, authenticated;
+    REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM anon, authenticated;
+  END IF;
+END $$;

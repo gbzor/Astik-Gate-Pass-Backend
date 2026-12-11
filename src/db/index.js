@@ -9,7 +9,6 @@
 import pg from 'pg';
 import { env } from '../config/env.js';
 import {
-  DB_POOL_MAX_CONNECTIONS,
   PG_ERROR,
   PG_STILL_REFERENCED,
   ROLE,
@@ -18,13 +17,19 @@ import {
 } from '../config/constants.js';
 import { HttpError } from '../utils/httpError.js';
 
-// Hosted databases (Supabase/Neon) require SSL; a local one on this machine does not.
+// Hosted databases (Supabase) require SSL; a local one on this machine does not.
+// Supabase signs its certificate with its own authority, so DATABASE_CA_CERT (the certificate text)
+// is added to the trusted list. Never set rejectUnauthorized to false.
 const isLocal = ['localhost', '127.0.0.1'].includes(new URL(env.databaseUrl).hostname);
+const ssl = { rejectUnauthorized: true, ...(env.databaseCaCert && { ca: env.databaseCaCert }) };
 
+// On Vercel the API runs as several short-lived copies: each keeps a small pool (env.dbPoolMax) and lets
+// idle connections go quickly so the database's connection limit isn't used up.
 export const pool = new pg.Pool({
   connectionString: env.databaseUrl,
-  ssl: isLocal ? false : { rejectUnauthorized: true },
-  max: DB_POOL_MAX_CONNECTIONS,
+  ssl: isLocal ? false : ssl,
+  max: env.dbPoolMax,
+  idleTimeoutMillis: env.onVercel ? 5000 : 10000,
 });
 // An idle connection dropping must not crash the whole server.
 pool.on('error', (err) => console.error('[db] idle client error:', err.message));
@@ -42,6 +47,13 @@ function toUser(row) {
     schoolId: row.school_id,
     passwordHash: row.password_hash,
     contactNumber: row.contact_number, // +639XXXXXXXXX or null
+    program: row.program ?? null,
+    yearLevel: row.year_level ?? null,
+    department: row.department ?? null,
+    position: row.faculty_position ?? null,
+    licenseNumber: row.license_number ?? null,
+    roleVerifiedAt: row.role_verified_at ? row.role_verified_at.toISOString() : null,
+    roleVerifiedBy: row.role_verified_by ?? null,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   };
@@ -57,6 +69,13 @@ const UPDATABLE = {
   schoolId: 'school_id',
   passwordHash: 'password_hash',
   contactNumber: 'contact_number',
+  program: 'program',
+  yearLevel: 'year_level',
+  department: 'department',
+  position: 'faculty_position',
+  licenseNumber: 'license_number',
+  roleVerifiedAt: 'role_verified_at',
+  roleVerifiedBy: 'role_verified_by',
 };
 
 const isUuid = (id) => UUID_PATTERN.test(String(id));
@@ -87,8 +106,9 @@ export const users = {
       // One transaction: an admin user and its admin_accounts row are saved together or not at all.
       await client.query('BEGIN');
       const { rows } = await client.query(
-        `INSERT INTO users (role, status, first_name, last_name, email, school_id, password_hash, contact_number)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        `INSERT INTO users (role, status, first_name, last_name, email, school_id, password_hash, contact_number,
+                            role_verified_at, role_verified_by, program, year_level, department, faculty_position)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
          RETURNING *`,
         [
           data.role,
@@ -99,6 +119,12 @@ export const users = {
           data.schoolId.toUpperCase(),
           data.passwordHash,
           data.contactNumber ?? null,
+          data.roleVerifiedAt ?? null,
+          data.roleVerifiedBy ?? null,
+          data.program ?? null,
+          data.yearLevel ?? null,
+          data.department ?? null,
+          data.position ?? null,
         ],
       );
       // Sticker approvals point at admin_accounts, so every admin needs a row there.
@@ -122,6 +148,7 @@ export const users = {
     const values = entries.map(([key, value]) => {
       if (key === 'email') return value.toLowerCase();
       if (key === 'schoolId') return value.toUpperCase();
+      if (key === 'licenseNumber') return value === null ? null : value.toUpperCase();
       return value;
     });
     // Column names come from the fixed UPDATABLE list above, never from user input; values are parameters.
