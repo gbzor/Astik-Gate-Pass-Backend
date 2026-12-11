@@ -18,6 +18,10 @@ Base URL (local): `http://localhost:3000/api`
   if (!res.ok) showError(data.error.message);
   ```
 - The frontend never sees or stores the token. Call `GET /auth/me` on page load to know who is signed in.
+- **Deployed (Vercel):** the frontend calls `/api/...` on its **own** address and Vercel forwards it to the
+  backend (a rewrite in the frontend's `vercel.json`). The browser then sees one site, so the `SameSite=strict`
+  cookie works and no CORS is needed. See *Deploying* in the README.
+- Every API response has `Cache-Control: no-store`.
 
 ## Errors
 
@@ -52,6 +56,7 @@ Everyone on the campus Wi-Fi shares one public IP address, so limits are counted
 | **Failed** sign-ins / sign-ups for one email | 10 | IP address + email |
 | **Failed** sign-ins / sign-ups for any email | 100 | IP address |
 | Opening the live map stream (`GET /parking/live`) | 120 | account (not counted in the general limit) |
+| Gate scans, entries and exits (`POST /parking/scan`, `/entry`, `/exit`) by a guard or admin | 1200 | account (not counted in the general limit, so a busy gate isn't blocked) |
 
 A `429` response says how long to wait in its `RateLimit` header. Successful sign-ins never count.
 
@@ -80,10 +85,22 @@ Creates a **student** or **faculty** account. Admin accounts can't be created he
   "email": "juan@gbox.adnu.edu.ph",
   "schoolId": "2023-12345",
   "contactNumber": "0917 123 4567",
+  "program": "BSIT",
+  "yearLevel": "2nd Year",
   "password": "Student-Pass-1!",
   "confirmPassword": "Student-Pass-1!"
 }
 ```
+**Role details (required, added 2026-12-08):**
+
+| Role | Must send | Allowed values (`src/config/constants.js`) |
+|---|---|---|
+| `student` | `program`, `yearLevel` | `program`: `BSIT` · `yearLevel`: `1st Year`, `2nd Year`, `3rd Year`, `4th Year` |
+| `faculty` | `department`, `position` | `department`: `College of Computer Studies` · `position`: `Instructor`, `Assistant Professor`, `Associate Professor`, `Professor` |
+
+Sending the other role's fields (e.g. a student sending `position`) is a `400`. To offer more programs or
+departments, add them to `PROGRAMS` / `DEPARTMENTS` in constants.js and to the frontend's dropdowns.
+
 Rules: school email only (`@adnu.edu.ph` or a subdomain), password 8–72 characters with a letter, a number and a symbol.
 `contactNumber` is **optional** (it can be added later with `PATCH /users/me`). It's needed to receive SMS
 notifications. Any common Philippine mobile format works (`0917 123 4567`, `+63 917-123-4567`, `639171234567`);
@@ -92,8 +109,14 @@ it's saved as `+639171234567`.
 → `201 { "user": { ...user }, "message": "Account created. You can now sign in." }`
 → `409` if the email or ID number is already used.
 
+**Faculty accounts start unconfirmed.** Students and faculty share the same email domain, so anyone could
+choose "faculty". A new faculty account has `roleVerified: false` and its `message` says an admin must
+confirm the role (the **HR Office** checks faculty IDs). Until an admin does (`PATCH /users/:id/verify-role`), it can sign in and register
+vehicles but **can't apply for a sticker** (`403`), and an admin can't approve one for it. This keeps
+students out of the faculty-only sections (A and E).
+
 ### `POST /auth/login`
-Student and faculty login page. Admins are refused here.
+Login page for students, faculty and **gate guards**. Admins are refused here.
 ```json
 { "email": "juan@gbox.adnu.edu.ph", "password": "Student-Pass-1!" }
 ```
@@ -103,7 +126,8 @@ Student and faculty login page. Admins are refused here.
 Admin login page. Same body and response as `/auth/login`. Only `admin` accounts are accepted.
 
 ### `POST /auth/logout`
-Signs out: the session token stops working at once (even a copy of it), and the cookie is cleared.
+Signs out: the session token stops working at once (even a copy of it, on every server copy: the signed-out
+token is saved in the database), and the cookie is cleared.
 Other devices the user is signed in on stay signed in. → `204`
 
 ### `GET /auth/me` 🔒
@@ -121,10 +145,20 @@ Returns the signed-in user. → `200 { "user": { ...user } }`, or `401` if not s
   "email": "juan@gbox.adnu.edu.ph",
   "schoolId": "2023-12345",
   "contactNumber": "+639171234567",
+  "program": "BSIT",
+  "yearLevel": "2nd Year",
+  "department": null,
+  "position": null,
+  "licenseNumber": "N01-23-456789",
+  "roleVerified": true,
   "createdAt": "2026-11-04T..."
 }
 ```
 `contactNumber` is `null` when the user hasn't added one. Only the user themselves and admins ever see it.
+The same goes for `licenseNumber` (the driver's licence, personal data). `program`/`yearLevel` are filled for
+students, `department`/`position` for faculty; the others are `null`.
+`roleVerified` is `false` only for a faculty account an admin hasn't confirmed yet (students, guards and
+admins are always `true`). Show a "waiting for confirmation" note to such users.
 
 ---
 
@@ -153,17 +187,22 @@ Example: `fetch(`${api}/users?role=student&q=${encodeURIComponent(search)}&page=
 ## Users
 
 ### `PATCH /users/me` 🔒 any signed-in user
-Edits your own name and mobile number. Send only the fields that change. Email, ID number, role and status
-can't be changed here.
+Edits your own name, mobile number, driver's licence number and your role's details. Send only the fields
+that change. Email, ID number, role and status can't be changed here.
 ```json
-{ "firstName": "Juan", "lastName": "Dela Cruz", "contactNumber": "0917 123 4567" }
+{ "firstName": "Juan", "lastName": "Dela Cruz", "contactNumber": "0917 123 4567",
+  "yearLevel": "3rd Year", "licenseNumber": "N01-23-456789" }
 ```
+- `licenseNumber`: 5–20 letters, numbers or hyphens (spaces removed, saved in capitals). `null` or `""` removes it.
+  The vehicle form should send it here (it belongs to the driver, not the vehicle).
+- Students may change `program`/`yearLevel`, faculty `department`/`position`. The other role's fields → `400`.
 - `contactNumber`: Philippine mobile number, any common format; saved as `+639XXXXXXXXX`. Send `null` or `""` to
   remove it (then only emails are sent, no SMS). `400` with `field: "contactNumber"` if it isn't a PH mobile number.
 → `200 { "user": { ...user } }`
 
 ### `GET /users` 🔒 admin
-User records. Filters: `role` (`student`, `faculty`, `admin`), `status` (`active`, `disabled`), `q` (name, email or ID number).
+User records. Filters: `role` (`student`, `faculty`, `admin`, `guard`), `status` (`active`, `disabled`),
+`roleVerified` (`false` = faculty accounts waiting for an admin to confirm them), `q` (name, email or ID number).
 Sort: `createdAt`, `lastName`, `firstName`, `email`, `schoolId`.
 ```
 GET /users?role=faculty&status=active&q=mendoza&sort=lastName&order=asc
@@ -173,7 +212,7 @@ GET /users?role=faculty&status=active&q=mendoza&sort=lastName&order=asc
 {
   "users": [
     { "id": "…", "role": "faculty", "status": "active", "firstName": "Carla", "lastName": "Mendoza",
-      "email": "cmendoza@adnu.edu.ph", "schoolId": "EMP-0100", "createdAt": "…", "vehicleCount": 2 }
+      "email": "cmendoza@adnu.edu.ph", "schoolId": "EMP-0100", "roleVerified": true, "createdAt": "…", "vehicleCount": 2 }
   ],
   "pagination": { "page": 1, "limit": 20, "total": 1, "totalPages": 1 }
 }
@@ -190,6 +229,44 @@ and can't sign in again until re-enabled.
 ```
 → `200 { "user": { ...user } }`
 → `400` for your own account, `403` for another admin account, `404` if the user doesn't exist.
+Guard accounts are enabled and disabled the same way.
+
+### `PATCH /users/:id/verify-role` 🔒 admin
+Confirms the role a student or faculty member chose at sign-up, after the admin checked it (for example
+their faculty ID at the HR Office). No body. Confirming twice changes nothing.
+→ `200 { "user": { ...user, "roleVerified": true } }` → `403` for admin and guard accounts. → `404` if not found.
+
+### `PATCH /users/:id/role` 🔒 admin
+(Changing the role clears the old role's details, e.g. `department`/`position` when faculty becomes student;
+the user fills in the new ones with `PATCH /users/me`.)
+
+Corrects a wrong role, for example a student who signed up as faculty. The new role counts as confirmed.
+```json
+{ "role": "student" }
+```
+`role`: `student` or `faculty`. Stickers already approved stay approved; the section rule uses the new role
+from the next gate entry.
+→ `200 { "user": { ...user } }` → `400` for any other role. → `403` for admin and guard accounts. → `404` if not found.
+
+### `POST /users/guards` 🔒 admin
+Creates a **gate guard** account. Guards sign in on `/auth/login`, scan stickers and record entries and
+exits at the gates, and see the campus map. Nothing else (every admin list answers `403`).
+```json
+{
+  "firstName": "Ramon",
+  "lastName": "Bautista",
+  "email": "ramon.bautista@agency.example.com",
+  "employeeId": "GRD-0001",
+  "contactNumber": "0917 555 0101",
+  "password": "Guard-Pass-1!",
+  "confirmPassword": "Guard-Pass-1!"
+}
+```
+- `email`: **any** domain (security agency staff may not have a school email).
+- `employeeId`: guard or employee ID, same rules as a school ID (saved in capitals, as the user's `schoolId`).
+- `password`: same rules as sign-up. `contactNumber` is optional.
+
+→ `201 { "user": { ...user, "role": "guard" } }` → `409` if the email or ID is already used.
 
 ---
 
@@ -227,6 +304,8 @@ Send only the fields that change. `null` or `""` clears `make`, `model` or `colo
 ```
 → `200 { "vehicle": { ...vehicle } }`
 → `409` if the new plate is taken, or the vehicle already has a sticker application (its plate is then locked).
+→ `409` if the **owner** changes `type`, `make`, `model` or `color` while the vehicle has a pending or valid
+sticker: the guard compares these with the real car at the gate. An admin can still change them (e.g. after a repaint).
 
 ### `DELETE /vehicles/:id` 🔒 owner or admin
 → `204`. → `409` if the vehicle has sticker or parking records (they're kept for the records).
@@ -266,12 +345,46 @@ A student or faculty member applies for a sticker for one of their vehicles. An 
 
 A vehicle can have only **one** `pending` or `approved` application at a time.
 
+**Required documents (added 2026-12-08).** After applying, the applicant uploads **all four** documents.
+An admin can't approve until they are all there:
+
+| `type` (in the URL) | Document |
+|---|---|
+| `driversLicense` | Driver's license |
+| `officialReceipt` | Official receipt (OR) |
+| `schoolId` | School ID |
+| `certificateOfRegistration` | Certificate of registration (COR) |
+
+### `PUT /sticker-applications/:id/documents/:type` 🔒 the applicant
+Uploads (or replaces) one document. **The request body is the file itself**, not JSON and not a form:
+```js
+await fetch(`/api/sticker-applications/${id}/documents/driversLicense`, {
+  method: 'PUT', credentials: 'include', headers: { 'Content-Type': file.type }, body: file,
+});
+```
+- PDF, JPG or PNG only, at most **4 MB**. The type is read from the file's contents, so a renamed file is refused.
+  (Vercel refuses requests over 4.5 MB, so send one file per request; shrink big phone photos first.)
+- Only while the application is `pending`. Uploading the same `type` again replaces the old file.
+
+→ `201 { "document": { "type": "driversLicense", "url": "/api/sticker-applications/…/documents/driversLicense", "mimeType": "image/jpeg", "sizeBytes": 123456, "uploadedAt": "…" } }`
+→ `400` empty or unknown type · `404` not yours · `409` already reviewed · `413` over 4 MB · `415` not a PDF/JPG/PNG.
+
+### `GET /sticker-applications/:id/documents/:type` 🔒 the applicant or admin
+Downloads one document (always as a file download, never shown inside the page). Use the `url` from
+`requirements` in a normal link: `<a href={url}>Driver's License</a>`.
+→ `200` the file · `404` not uploaded yet, or not yours.
+
+### `GET /sticker-applications/counts` 🔒 admin
+How many applications have each status, in **one** request (use it instead of four filtered list requests).
+→ `200 { "counts": { "pending": 4, "approved": 20, "rejected": 2, "expired": 1, "total": 27 } }`
+
 ### `POST /sticker-applications` 🔒 student, faculty
 Applies for a sticker for one of **your own active** vehicles. The applicant always comes from the session.
 ```json
 { "vehicleId": "9b06…uuid" }
 ```
 → `201 { "application": { ...application } }` with `status: "pending"`
+→ `403` if you signed up as faculty and an admin hasn't confirmed your role yet.
 → `404` if the vehicle doesn't exist **or isn't yours**.
 → `409` if the vehicle already has a pending or approved application, or is deactivated.
 
@@ -301,8 +414,10 @@ The sticker's **QR code** as a 512 × 512 PNG image, to print on the sticker. Th
 ```html
 <img src="/api/sticker-applications/…uuid/qr" alt="QR code for sticker 2026-0001">
 ```
-- The code contains only `ASTIK-STICKER:` + the sticker number (e.g. `ASTIK-STICKER:2026-0001`): no names,
-  plates or other personal data.
+- The code contains `ASTIK-STICKER:`, the sticker number and a **signature**
+  (e.g. `ASTIK-STICKER:2026-0001.IpJFsaTTNOtZmXc41AvipA`): no names, plates or other personal data.
+  The signature is made with `STICKER_QR_SECRET`, so a QR code printed with a guessed sticker number is
+  refused at the gate. Stickers printed before signatures existed must be printed again.
 - Sent with `Cache-Control: private, no-store`, so shared computers don't keep a copy.
 
 → `200` PNG image. → `409` if the sticker isn't approved, or has expired. → `404` if it doesn't exist **or belongs
@@ -311,19 +426,24 @@ to someone else**.
 ### `PATCH /sticker-applications/:id/approve` 🔒 admin
 Approves a **pending** application and issues the sticker.
 ```json
-{ "stickerNumber": "2026-0001", "expiresAt": "2027-06-30" }
+{ "stickerNumber": "2026-0001", "expiresAt": "2027-06-30", "allowedDays": ["mon", "tue", "wed", "thu", "fri"] }
 ```
 - `stickerNumber`: 1–20 letters, numbers or hyphens, saved in capitals. Must be unique.
+- `allowedDays` (optional, the **sticker restriction**): days of the week the car may **enter** campus
+  (`mon` … `sun`). Left out or `[]` = every day. The gate refuses entry on other days (Philippine time); exits are never blocked.
 - `expiresAt` (optional): a date (`YYYY-MM-DD`, from `<input type="date">`), meaning the **end of that day, Philippine time**,
   or a full ISO date-time with a time zone (`2027-06-30T17:00:00+08:00`). Must be in the future and at most 730 days away.
   If omitted, defaults to **exactly 2 years** upon approval.
 
 → `200 { "application": { ...application } }` with `status: "approved"`
-→ `409` if it was already reviewed (approved, rejected or expired), the sticker number is taken, or the vehicle was deactivated.
+→ `409` if it was already reviewed (approved, rejected or expired), the sticker number is taken, the vehicle was
+deactivated, or **not all four documents are uploaded**.
 
-> **Expiry:** an approved sticker becomes `status: "expired"` once `expiresAt` passes. The server checks at
-> start-up and every hour, and the database also does it right before the vehicle applies again, so the
-> owner can reapply straight away. Admins never set `expired` themselves.
+> **Expiry:** an approved sticker becomes `status: "expired"` once `expiresAt` passes. On a normal server this is
+> checked at start-up and every hour; on Vercel a daily cron job does it. The gate always checks `expiresAt` itself,
+> and the database also expires it right before the vehicle applies again, so the owner can reapply straight away.
+> Admins never set `expired` themselves.
+→ `409` if the applicant signed up as faculty and the role isn't confirmed yet (`PATCH /users/:id/verify-role` first).
 
 ### `PATCH /sticker-applications/:id/reject` 🔒 admin
 Rejects a **pending** application. The reason is shown to the applicant, so write it for them.
@@ -355,16 +475,26 @@ Dispatches 3-month (~90 days) and 1-month (~30 days urgent) renewal reminder ema
   "expiresAt": "2027-06-30T15:59:59.999Z",
   "rejectionReason": null,
   "reviewedAt": "2026-11-15T…",
+  "allowedDays": ["mon", "tue", "wed", "thu", "fri"],
   "createdAt": "2026-11-15T…",
   "updatedAt": "2026-11-15T…",
   "vehicle": { "id": "9b06…uuid", "plateNumber": "ABC 1234", "type": "car", "make": "Toyota",
                "model": "Vios", "color": "White", "isActive": true },
+  "requirements": {
+    "driversLicense": { "url": "/api/sticker-applications/5d2e…/documents/driversLicense",
+                        "mimeType": "application/pdf", "sizeBytes": 183221, "uploadedAt": "…" },
+    "officialReceipt": null, "schoolId": { … }, "certificateOfRegistration": { … }
+  },
   "applicant": { "id": "…", "firstName": "Ana", "lastName": "Reyes", "fullName": "Ana Reyes",
-                 "schoolId": "2023-00001", "email": "ana@gbox.adnu.edu.ph", "role": "student" },
+                 "schoolId": "2023-00001", "email": "ana@gbox.adnu.edu.ph", "role": "student", "roleVerified": true,
+                 "contactNumber": "+639171234567", "program": "BSIT", "yearLevel": "3rd Year",
+                 "department": null, "position": null, "licenseNumber": "N01-23-456789" },
   "reviewedBy": { "id": "…", "fullName": "System Admin" }
 }
 ```
 - `applicant` and `reviewedBy` are only included in admin views.
+- `allowedDays` is `null` when the sticker is valid every day (or not approved yet).
+- `requirements`: one entry per document type, `null` if not uploaded yet (the admin page's "Requirements" links).
 - `stickerNumber` and `expiresAt` are `null` unless approved; `rejectionReason` is `null` unless rejected;
   `reviewedAt` is `null` while pending. Dates are in UTC: show them with
   `new Date(expiresAt).toLocaleDateString('en-PH')`.
@@ -385,8 +515,9 @@ Every count the dashboard cards need, in one call. Every key is always present (
   "stats": {
     "users": {
       "total": 152, "newRecently": 9,
-      "byRole": { "student": 120, "faculty": 31, "admin": 1 },
-      "byStatus": { "active": 150, "disabled": 2 }
+      "byRole": { "student": 120, "faculty": 31, "admin": 1, "guard": 3 },
+      "byStatus": { "active": 150, "disabled": 2 },
+      "awaitingRoleVerification": 2
     },
     "vehicles": {
       "total": 140, "active": 136, "deactivated": 4, "newRecently": 6,
@@ -403,6 +534,7 @@ Every count the dashboard cards need, in one call. Every key is always present (
 }
 ```
 - `newRecently`: created in the last `settings.newWithinDays` days.
+- `awaitingRoleVerification`: faculty accounts an admin still has to confirm (`GET /users?roleVerified=false`).
 - `validStickers`: approved and not yet expired. `expiringSoon`: valid, but runs out within
   `settings.expiringWithinDays` days. `expiredStickers`: status `expired`, plus any approved sticker whose expiry date has passed but
   that the hourly check hasn't marked yet.
@@ -586,37 +718,79 @@ No body. A deactivated area is hidden from students and faculty and refuses new 
 - `description` is `null` when the area has none. Show it as **text** (`textContent`), never as HTML.
 - `section` is the map section the area is in (from its location), or `null` if it's outside every section.
 
-### Entry and exit (gate)
+### At the gate: scan, then entry or exit
 
-Admins only for now. Identify the vehicle by **exactly one** of:
-- `stickerNumber`: the text read from the **sticker's QR code** (`ASTIK-STICKER:2026-0001`), or the number typed
-  by hand (`2026-0001`). The fastest way at the gate.
-- `plateNumber`: matched the same way it is stored (`abc  1234` = `ABC 1234`).
-- `vehicleId`: from a list.
+**Guards and admins only** (`403` for students and faculty). The guard decides where each car parks;
+drivers only see the live map. The flow:
 
-The response always includes `vehicle.plateNumber`, so the guard can check that the scanned sticker is on
-the right car.
+1. The guard scans the sticker's QR code → `POST /parking/scan`. Nothing is saved yet.
+2. The screen shows the car's plate, type, make, model and color. **The guard checks them against the
+   real car**, then confirms the suggested section (one tap) or picks another from the list.
+3. `POST /parking/entry` with the chosen area (or `POST /parking/exit` when the car is leaving).
 
-#### `POST /parking/entry` 🔒 admin
+Identify the vehicle by **exactly one** of:
+- `qrCode`: the text read from the **sticker's QR code** (`ASTIK-STICKER:2026-0001.IpJFsaTTNOtZmXc41AvipA`).
+  Its signature is checked: an unsigned or altered code gets `400`. A typed sticker number is **not**
+  accepted (sticker numbers are easy to guess).
+- `plateNumber`: typed by the guard after reading the real plate (e.g. when the QR code is damaged).
+  Matched the way it is stored (`abc  1234` = `ABC 1234`).
+- `vehicleId`: from a list (admins).
+
+`gateCode` (`"1"`, `"2"` or `"3"`) is optional on all three routes: the gate the guard is at. It is saved
+on the record (`entryGate`, `exitGate`) and makes the suggestion prefer the nearest section.
+Gate 1 = Main Gate (Pedro Santos St / Ateneo Ave), Gate 2 = Santa Cruz St, Gate 3 = Queborac St.
+
+#### `POST /parking/scan` 🔒 guard, admin
 ```json
-{ "stickerNumber": "ASTIK-STICKER:2026-0001", "parkingAreaId": "…uuid" }
+{ "qrCode": "ASTIK-STICKER:2026-0001.IpJFsaTTNOtZmXc41AvipA", "gateCode": "1" }
 ```
-→ `201 { "record": { ...record } }` with `status: "parked"` and the sticker that was checked.
+→ `200`, with `action` telling the guard what to do:
+```json
+{
+  "action": "enter",
+  "vehicle": { "id": "…", "plateNumber": "ABC 1234", "type": "car", "make": "Toyota", "model": "Vios", "color": "White" },
+  "owner": { "fullName": "Miguel Dela Cruz", "role": "faculty", "schoolId": "F-0101" },
+  "sticker": { "stickerNumber": "2026-0001", "expiresAt": "2027-06-30T15:59:59.999Z" },
+  "suggestedArea": { "id": "…", "name": "Section E Lot", "section": { "code": "E", … }, "capacity": 8,
+                     "occupied": 2, "available": 6, "distanceFromGateMeters": 50 },
+  "areas": [ …the suggested area first, then every other area this owner may use… ]
+}
+```
+| `action` | Meaning | Also sent |
+|---|---|---|
+| `enter` | May come in. `suggestedArea`: has space, allowed for the owner's role, nearest to the gate | `areas` (best first) |
+| `exit` | It is parked inside right now: record its exit | `record` (the open visit) |
+| `refuse` | May not come in. `reason` says why (no valid sticker, old/replaced sticker, not an allowed day for this sticker, account disabled, faculty role not confirmed, every allowed area full) | `areas` when they are only full |
+
+`areas` only lists **active** areas in sections the owner's role may use (A and E: faculty; B, C, D: students),
+sorted: areas with space first, then nearest to the gate, then most free spaces. `distanceFromGateMeters` is
+`null` without `gateCode`. The owner's email and phone number are never sent.
+→ `400` invalid or forged QR code, or a gate not in use. → `404` vehicle not found.
+
+#### `POST /parking/entry` 🔒 guard, admin
+```json
+{ "qrCode": "ASTIK-STICKER:2026-0001.IpJFsaTTNOtZmXc41AvipA", "parkingAreaId": "…uuid", "gateCode": "1" }
+```
+→ `201 { "record": { ...record } }` with `status: "parked"`, the sticker that was checked and `entryGate`.
+Every rule is checked again here (the scan is only advice).
 
 | Code | When |
 |---|---|
-| `403` | The vehicle has **no valid campus sticker** (none approved, or it has expired) |
-| `403` | The area is in a section the owner may not use: `"Section A is for faculty parking only."` (A and E: faculty; B, C, D: students) |
+| `400` | The QR code is not a valid, signed Astik Gate Pass code; the gate is not in use |
+| `403` | The vehicle has **no valid campus sticker** (none approved, or expired). With `qrCode`: **that** sticker must be the valid one (an old, replaced sticker is refused) |
+| `403` | The area is in a section the owner may not use: `"Section A is for faculty parking only."` |
+| `403` | The owner signed up as faculty and an admin hasn't confirmed the role |
 | `404` | Vehicle or parking area not found |
 | `409` | Already parked; area full; area deactivated; vehicle deactivated; owner's account disabled |
 
 Capacity is enforced even when several cars are recorded at the same moment.
 
-#### `POST /parking/exit` 🔒 admin
+#### `POST /parking/exit` 🔒 guard, admin
 ```json
-{ "plateNumber": "ABC 1234" }
+{ "qrCode": "ASTIK-STICKER:2026-0001.IpJFsaTTNOtZmXc41AvipA", "gateCode": "3" }
 ```
-→ `200 { "record": { ...record } }` with `status: "exited"`. → `409` if the vehicle isn't parked. → `404` if not found.
+→ `200 { "record": { ...record } }` with `status: "exited"` and `exitGate`. Works even if the sticker expired
+while the car was parked. → `409` if the vehicle isn't parked. → `404` if not found.
 
 ### Records, current vehicles and history
 
@@ -652,9 +826,12 @@ Your own parking history. → `200 { "records": [ … ], "pagination": { … } }
   "vehicle": { "id": "…", "plateNumber": "ABC 1234", "type": "car", "make": "Toyota", "model": "Vios", "color": "White" },
   "owner": { "id": "…", "firstName": "Ana", "lastName": "Reyes", "fullName": "Ana Reyes", "schoolId": "2023-00001", "role": "student" },
   "parkingArea": { "id": "…", "name": "Main Gate Lot" },
+  "entryGate": { "code": "1", "name": "Gate 1 (Main Gate)" },
+  "exitGate": null,
   "sticker": { "id": "…", "stickerNumber": "2026-0001", "expiresAt": "2027-06-30T15:59:59.999Z" }
 }
 ```
+`entryGate` / `exitGate` are `null` when no `gateCode` was sent (or the car hasn't left).
 `durationMinutes` counts up to now while still parked. `sticker` is `null` only on old records saved
 without one. The owner's email is never included. Show names and plates as **text**, never as HTML.
 
@@ -691,29 +868,31 @@ To send to **selected users** only:
 - `userIds`: required (1–100 valid UUIDs) when `target` is `"selected"`; must be omitted otherwise.
 - `channels`: array containing `"email"` and/or `"sms"` (defaults to both).
 
-→ `200`
+→ `202 Accepted`: the recipients were found and sending **continues in the background** (5 at a time).
+Sending to hundreds of people takes longer than a browser waits, so the reply doesn't wait for it.
+Each message's result shows up in `GET /notifications` (and `GET /notifications/stats`).
 ```json
 {
   "announcement": {
     "announcementId": "…uuid",
+    "status": "sending",
     "target": "student",
     "categoryLabel": "Student Announcement",
     "channels": ["email", "sms"],
     "totalRecipients": 120,
     "byCategory": { "student": 120, "faculty": 0 },
-    "sentCount": 215,
-    "failedCount": 0,
-    "suppressedCount": 0,
-    "skippedSmsCount": 25,
     "skippedUserIds": []
   }
 }
 ```
+Sending the same announcement again within 5 minutes skips people who already got it.
 → `400` on invalid fields, missing `userIds` for `"selected"`, or passing `userIds` for role-wide targets.
 → `404` if `target` is `"selected"` and none of the selected `userIds` match an active user.
 
 ### `GET /notifications` 🔒 admin
-Lists tracked notification delivery history, newest first. Filters: `status` (`pending`, `sent`, `failed`), `channel` (`email`, `sms`), `recipient` (substring match). Paging: `page`, `limit`.
+Lists tracked notification delivery history, newest first. It is kept in the database, so it survives a
+server restart. Filters: `status` (`pending`, `sent`, `failed`), `channel` (`email`, `sms`), `recipient`
+(part of the email or number, up to 254 characters). Paging: `page`, `limit`.
 ```
 GET /notifications?status=failed&channel=sms&page=1&limit=20
 ```
@@ -758,6 +937,18 @@ Retries delivery for a previously `failed` notification.
   "failedAt": null
 }
 ```
+`error` (when failed) is the provider's message with email addresses and phone numbers masked
+(`j***@adnu.edu.ph`, `+63917****567`).
+
+---
+
+## Internal
+
+### `GET /internal/cron/daily` 🔑 Vercel Cron only
+Run once a day by Vercel Cron (`vercel.json`). It marks lapsed stickers `expired` and deletes old signed-out tokens
+and rate-limit counters. It needs `Authorization: Bearer <CRON_SECRET>` (Vercel sends it automatically when the
+`CRON_SECRET` environment variable is set) → `401` otherwise, `404` when `CRON_SECRET` isn't set.
+→ `200 { "result": { "expiredStickers": 0, "prunedTokens": 3, "prunedRateLimits": 41 } }`
 
 ---
 
@@ -768,5 +959,7 @@ Retries delivery for a previously `failed` notification.
 | `student` | Sign-up | `/auth/login` |
 | `faculty` | Sign-up | `/auth/login` |
 | `admin` | `SEED_ADMIN_*` in `.env` | `/auth/admin/login` |
+| `guard` | An admin: `POST /users/guards` | `/auth/login` |
 
-Protected routes use `requireAuth`, plus `requireRole('admin')` (or `'student'`, `'faculty'`) where needed.
+Protected routes use `requireAuth`, plus `requireRole(...)` with roles from `config/constants.js`
+(`ROLE.ADMIN`, `MEMBER_ROLES`, `PARKING_RECORDER_ROLES` = admin + guard) where needed.
