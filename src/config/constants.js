@@ -6,14 +6,22 @@
 
 // ─── Roles and statuses ─────────────────────────────────────────────────────────
 
-// Who can use the system. "admin" accounts are never created by sign-up.
-export const ROLE = Object.freeze({ STUDENT: 'student', FACULTY: 'faculty', ADMIN: 'admin' });
+// Who can use the system. "admin" and "guard" accounts are never created by sign-up:
+// the first admin is seeded, and admins create guard accounts (POST /api/users/guards).
+// Guards work at the campus gates: they scan stickers, record entries and exits, and see the map.
+export const ROLE = Object.freeze({ STUDENT: 'student', FACULTY: 'faculty', ADMIN: 'admin', GUARD: 'guard' });
 export const ROLES = Object.freeze(Object.values(ROLE)); // schema.sql
 
 // Students and faculty: they sign up, own vehicles and apply for stickers.
 export const MEMBER_ROLES = Object.freeze([ROLE.STUDENT, ROLE.FACULTY]);
 // Roles a person may choose when signing up.
 export const SIGNUP_ROLES = MEMBER_ROLES;
+// Sign-up roles an admin must confirm before they count. Students and faculty share one email
+// domain, so anyone could claim to be faculty (and park in faculty-only sections). Unverified
+// faculty can't apply for a sticker, and an admin can't approve one for them (schema.sql 1b).
+export const ROLES_NEEDING_VERIFICATION = Object.freeze([ROLE.FACULTY]);
+// Roles only an admin can create, through the API.
+export const ADMIN_CREATED_ROLES = Object.freeze([ROLE.GUARD]);
 
 // Account status. Only "active" accounts can sign in.
 export const USER_STATUS = Object.freeze({ ACTIVE: 'active', DISABLED: 'disabled' });
@@ -63,6 +71,28 @@ export const SCHOOL_ID_PATTERN = /^[A-Z0-9-]+$/;
 export const SEED_ADMIN_PASSWORD_MIN_LENGTH = 12;
 export const SEED_ADMIN_SCHOOL_ID = 'ADMIN-0001';
 
+// ─── Profile details (asked at sign-up) ─────────────────────────────────────────
+// The choices must match the frontend's sign-up dropdowns. To offer another program or
+// department, add it here (and tell the frontend team). schema.sql: VARCHAR sizes below.
+// Students: program + year level. Faculty: department + position.
+export const PROGRAMS = Object.freeze(['BSIT']); // schema.sql: users.program VARCHAR(20)
+export const YEAR_LEVELS = Object.freeze(['1st Year', '2nd Year', '3rd Year', '4th Year']); // VARCHAR(10)
+export const DEPARTMENTS = Object.freeze(['College of Computer Studies']); // VARCHAR(80)
+export const FACULTY_POSITIONS = Object.freeze([ // users.faculty_position VARCHAR(40)
+  'Instructor', 'Assistant Professor', 'Associate Professor', 'Professor',
+]);
+// Which profile fields belong to which role (API names). Other roles may not send them.
+export const ROLE_PROFILE_FIELDS = Object.freeze({
+  student: Object.freeze(['program', 'yearLevel']),
+  faculty: Object.freeze(['department', 'position']),
+});
+
+// Driver's licence number, e.g. "N01-23-456789" (LTO). Personal data: only the driver and admins
+// see it. Stored in capitals (schema.sql: users.license_number VARCHAR(20)).
+export const LICENSE_NUMBER_MIN_LENGTH = 5;
+export const LICENSE_NUMBER_MAX_LENGTH = 20;
+export const LICENSE_NUMBER_PATTERN = /^[A-Z0-9-]+$/;
+
 // ─── Vehicles ───────────────────────────────────────────────────────────────────
 
 // How many vehicles one student or faculty member may register (limits spam/abuse).
@@ -90,7 +120,40 @@ export const STICKER_MAX_VALIDITY_DAYS = 730;
 // Default validity duration when a sticker is approved (exactly 2 years upon approval).
 export const STICKER_VALIDITY_YEARS = 2;
 // How often the server marks lapsed approved stickers as 'expired' (also runs once at start).
+// Only on a normal server (npm start). On Vercel the daily cron job does it instead (vercel.json).
 export const STICKER_EXPIRY_JOB_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
+
+// Sticker restriction: the days of the week a sticker may enter campus, chosen by the admin when
+// approving (e.g. Mon-Fri). No days chosen = every day. Checked at the gate in campus time.
+// The index + 1 is the ISO day number stored in the database (mon = 1 ... sun = 7;
+// schema.sql: campus_stickers.allowed_days SMALLINT[]).
+export const WEEK_DAYS = Object.freeze(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']);
+
+// ─── Application documents (uploads) ────────────────────────────────────────────
+// Every applicant uploads all four before an admin can approve the sticker.
+// API name -> database value (schema.sql: application_documents.type).
+export const DOCUMENT_TYPE = Object.freeze({
+  driversLicense: 'drivers_license',
+  officialReceipt: 'official_receipt',
+  schoolId: 'school_id',
+  certificateOfRegistration: 'certificate_of_registration',
+});
+export const DOCUMENT_TYPES = Object.freeze(Object.keys(DOCUMENT_TYPE));
+// File types accepted, recognised from the file's first bytes (never its name or the browser's
+// claim). mime -> extension used for the download name. schema.sql: application_documents.mime_type.
+export const DOCUMENT_MIME_TYPES = Object.freeze({
+  'application/pdf': 'pdf',
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+});
+// Vercel refuses request bodies over 4.5 MB, so one file per request and at most 4 MB each.
+export const DOCUMENT_MAX_BYTES = 4 * 1024 * 1024; // schema.sql: application_documents.size_bytes CHECK
+export const DOCUMENT_MIN_BYTES = 100; // anything smaller can't be a real scan or photo
+// Where uploads are kept: 'local' (a folder on this PC, for development and tests) or 'supabase'
+// (a PRIVATE Supabase Storage bucket, for the deployed system).
+export const STORAGE_DRIVER = Object.freeze({ LOCAL: 'local', SUPABASE: 'supabase' });
+export const STORAGE_DRIVERS = Object.freeze(Object.values(STORAGE_DRIVER));
+export const STORAGE_TIMEOUT_MS = 15 * 1000;
 
 // Reason shown to the applicant when an application is rejected.
 export const REJECTION_REASON_MIN_LENGTH = 3;
@@ -103,9 +166,14 @@ export const DAY_MS = 24 * 60 * 60 * 1000;
 
 // ─── Parking ────────────────────────────────────────────────────────────────────
 
-// Who may record a vehicle's entry and exit. Admins only for now; if a guard role is added later,
-// add it here (and ask the database developer to allow it in schema.sql).
-export const PARKING_RECORDER_ROLES = Object.freeze([ROLE.ADMIN]);
+// Who may scan stickers and record a vehicle's entry and exit: gate guards, and admins.
+export const PARKING_RECORDER_ROLES = Object.freeze([ROLE.ADMIN, ROLE.GUARD]);
+
+// What the guard should do after scanning a car (POST /api/parking/scan).
+//   enter  = it may come in: pick a section (the API suggests one)
+//   exit   = it's parked inside right now: record its exit
+//   refuse = it may not come in (the reason is sent along)
+export const PARKING_SCAN_ACTION = Object.freeze({ ENTER: 'enter', EXIT: 'exit', REFUSE: 'refuse' });
 
 // A parking record is "parked" while it has no exit time, and "exited" once it has one.
 // Not stored as a column: worked out from parking_records.exited_at (schema.sql).
@@ -242,11 +310,20 @@ export const CAMPUS_GATES = Object.freeze([
   Object.freeze({ code: '3', name: 'Gate 3', street: 'Queborac Street', location: Object.freeze([123.184557, 13.632596]) }),
 ]);
 
+// Gate codes accepted by entry, exit and scan (gateCode). schema.sql: gates.code.
+export const GATE_CODES = Object.freeze(CAMPUS_GATES.map((g) => g.code));
+
 // Live map updates (GET /api/parking/live, Server-Sent Events). One open connection per map
 // instead of repeated requests, so shared campus Wi-Fi never hits the API rate limit.
 export const PARKING_LIVE = Object.freeze({
   heartbeatMs: 25 * 1000, // keeps proxies from closing a quiet connection
-  maxStreamMs: 15 * 60 * 1000, // then the browser reconnects and the session is checked again
+  // Then the browser reconnects and the session is checked again. Kept under Vercel's 300-second
+  // function limit (Hobby plan), so the server ends the stream cleanly before Vercel cuts it.
+  maxStreamMs: 4 * 60 * 1000,
+  // While maps are open, each server copy re-reads the counts this often and sends them if they
+  // changed. On Vercel several copies run at once, and an entry recorded on one copy can't tell
+  // the maps connected to another; this check makes them catch up within a few seconds.
+  pollMs: 5 * 1000,
   retryMs: 5 * 1000, // how long the browser waits before reconnecting
   debounceMs: 250, // several entries in a burst are sent as one update
   maxConnections: 1000, // whole server
@@ -256,9 +333,19 @@ export const PARKING_LIVE = Object.freeze({
   snapshotCacheMs: 15 * 1000,
 });
 
-// Sticker QR code (printed on the sticker, scanned by the guard at the gate). It holds only this
-// prefix and the sticker number: no names, plates or other personal data.
+// Sticker QR code (printed on the sticker, scanned by the guard at the gate). It holds the prefix,
+// the sticker number and a signature: "ASTIK-STICKER:2026-0001.<signature>". No names, plates or
+// other personal data. The signature is an HMAC made with STICKER_QR_SECRET (.env), so a QR code
+// someone printed with a guessed sticker number is refused (utils/stickerQr.js).
 export const STICKER_QR_PREFIX = 'ASTIK-STICKER:';
+export const STICKER_QR_SIGNATURE_SEPARATOR = '.';
+// 16 bytes of HMAC-SHA256 (128 bits), written as 22 base64url characters.
+export const STICKER_QR_SIGNATURE_BYTES = 16;
+export const STICKER_QR_SIGNATURE_LENGTH = 22;
+// Shortest STICKER_QR_SECRET accepted (checked in src/config/env.js).
+export const STICKER_QR_SECRET_MIN_LENGTH = 32;
+// Longest scanned QR text accepted (prefix + sticker number + separator + signature, with room to spare).
+export const STICKER_QR_TEXT_MAX_LENGTH = 100;
 export const STICKER_QR = Object.freeze({ widthPx: 512, margin: 2, errorCorrectionLevel: 'M' });
 
 // ─── Lists, search and sorting ──────────────────────────────────────────────────
@@ -311,7 +398,7 @@ export const ACTIVITY_TYPES = Object.freeze(Object.values(ACTIVITY_TYPE));
 export const JSON_BODY_LIMIT = '100kb';
 
 // HTTP methods the frontend may use across origins.
-export const CORS_METHODS = Object.freeze(['GET', 'POST', 'PATCH', 'DELETE']);
+export const CORS_METHODS = Object.freeze(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']); // PUT: document uploads
 
 // Shortest JWT_SECRET the app will start with (checked in src/config/env.js).
 export const JWT_SECRET_MIN_LENGTH = 32;
@@ -344,10 +431,26 @@ export const AUTH_IP_RATE_LIMIT = Object.freeze({ windowMs: 15 * 60 * 1000, max:
 export const PARKING_LIVE_CONNECT_LIMIT = Object.freeze({ windowMs: 15 * 60 * 1000, max: 120 });
 // The live map route, as seen inside the /api router (used to leave it out of the general limit).
 export const PARKING_LIVE_PATH = '/parking/live';
+// Gate routes (scan, entry, exit), as seen inside the /api router. A guard at a busy gate sends two
+// requests per car (scan, then entry), so these routes have their own, higher per-account limit
+// (GATE_RATE_LIMIT, counted only after the guard/admin check) instead of API_RATE_LIMIT.
+export const PARKING_GATE_PATHS = Object.freeze(['/parking/scan', '/parking/entry', '/parking/exit']);
+// 1200 per 15 minutes = more than one car every 2 seconds, per guard.
+export const GATE_RATE_LIMIT = Object.freeze({ windowMs: 15 * 60 * 1000, max: 1200 });
 
 // How many proxies may sit in front of the API (TRUST_PROXY in .env). Render alone = 1;
 // a frontend host forwarding /api (Netlify/Vercel) and then Render = 2.
 export const TRUST_PROXY_MAX_HOPS = 5;
+
+// Where rate-limit counters are kept (RATE_LIMIT_STORE in .env): 'memory' (one server, e.g. your
+// PC) or 'postgres' (shared by every server copy, needed on Vercel). Default: postgres in production.
+export const RATE_LIMIT_STORE = Object.freeze({ MEMORY: 'memory', POSTGRES: 'postgres' });
+export const RATE_LIMIT_STORES = Object.freeze(Object.values(RATE_LIMIT_STORE));
+
+// Scheduled job (GET /api/internal/cron/daily, run by Vercel Cron once a day; see vercel.json).
+// Shortest CRON_SECRET accepted (Vercel sends it as "Authorization: Bearer <CRON_SECRET>").
+export const CRON_SECRET_MIN_LENGTH = 32;
+export const CRON_DAILY_PATH = '/internal/cron/daily';
 
 // Contact number as people type it: "0917 123 4567", "+63 917-123-4567", "639171234567".
 // Spaces, hyphens, dots and brackets are removed, then it's stored as +639XXXXXXXXX
@@ -369,6 +472,9 @@ export const PG_STILL_REFERENCED = Object.freeze([PG_ERROR.RESTRICT_VIOLATION, P
 // Most connections the database pool opens at once (see src/db/index.js). Keep it small: free
 // Supabase and Neon plans only allow a limited number of connections in total.
 export const DB_POOL_MAX_CONNECTIONS = 10;
+// Highest DB_POOL_MAX accepted from .env. On Vercel use a small value (e.g. 3): every server copy
+// opens its own pool, and the free database allows only a limited number of connections.
+export const DB_POOL_MAX_LIMIT = 50;
 
 // What an ID must look like before it is sent to a uuid column. Anything else can't match a row,
 // and Postgres would answer with an error instead of "not found".
@@ -424,6 +530,22 @@ export const NOTIFICATION_MAX_RETRIES = 3;
 
 // Delay between retry attempts (milliseconds).
 export const NOTIFICATION_RETRY_DELAY_MS = 500;
+
+// Most notifications kept in server memory as a fast cache (the database keeps all of them).
+// The oldest are dropped first, so memory can't grow without limit.
+export const NOTIFICATION_MEMORY_MAX = 500;
+
+// Longest provider error text saved in the history (after phone numbers and emails are masked).
+export const NOTIFICATION_ERROR_MAX_LENGTH = 300;
+
+// GET /api/notifications?recipient=: longest search text.
+export const NOTIFICATION_RECIPIENT_FILTER_MAX_LENGTH = 254;
+
+// Announcements are sent in the background, this many recipients at a time, so one slow
+// provider doesn't hold up the admin's request and the SMTP/SMS provider isn't flooded.
+export const ANNOUNCEMENT_SEND_CONCURRENCY = 5;
+// Shown in the reply to POST /api/notifications/announcements while it is still being sent.
+export const ANNOUNCEMENT_STATUS_SENDING = 'sending';
 
 // Window within which identical notifications are suppressed as duplicates (5 minutes).
 export const NOTIFICATION_DEDUP_WINDOW_MS = 5 * 60 * 1000;
