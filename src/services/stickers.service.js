@@ -26,6 +26,7 @@ import {
 } from '../config/constants.js';
 import QRCode from 'qrcode';
 import { pool } from '../db/index.js';
+import { runInBackground } from '../utils/background.js';
 import { HttpError } from '../utils/httpError.js';
 import { likePattern, sortColumns } from '../utils/sql.js';
 import {
@@ -184,7 +185,7 @@ export async function submitApplication(applicant, { vehicleId }) {
     throw new HttpError(409, VEHICLE_INACTIVE);
   }
   const application = toApplication(await findAccessible(applicant, id));
-  notifyStickerSubmitted(application).catch(() => {});
+  runInBackground(notifyStickerSubmitted(application), 'sticker-notify');
   return application;
 }
 
@@ -312,7 +313,7 @@ export async function approveApplication(admin, id, { stickerNumber, expiresAt }
     params: [STICKER_STATUS.APPROVED, stickerNumber, finalExpiry],
     requireActiveVehicle: true,
   });
-  notifyStickerApproved(application).catch(() => {});
+  runInBackground(notifyStickerApproved(application), 'sticker-notify');
   return application;
 }
 
@@ -323,7 +324,7 @@ export async function rejectApplication(admin, id, { reason }) {
     params: [STICKER_STATUS.REJECTED, reason],
     requireActiveVehicle: false,
   });
-  notifyStickerRejected(application).catch(() => {});
+  runInBackground(notifyStickerRejected(application), 'sticker-notify');
   return application;
 }
 
