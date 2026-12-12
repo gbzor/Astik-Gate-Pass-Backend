@@ -24,7 +24,10 @@ const {
   getNotificationStats,
   retryNotification,
   clearMemoryHistory,
+  useMemoryStoreOnly,
 } = await import('../src/services/notifications.service.js');
+
+useMemoryStoreOnly();
 
 test('constants: notification statuses and channels are well-defined', () => {
   assert.deepEqual(NOTIFICATION_STATUSES, [

@@ -29,11 +29,11 @@ export async function retry(req, res) {
 }
 
 // POST /api/notifications/announcements (admin): send an announcement to all members,
-// a role category (student or faculty), or selected users.
+// a role category (student or faculty), or selected users in the background.
 export async function announce(req, res) {
-  const result = await notifyService.sendAdminAnnouncement({
+  const result = await notifyService.startAdminAnnouncement({
     actor: req.user,
     ...req.body,
   });
-  res.status(200).json({ announcement: result });
+  res.status(202).json({ announcement: result });
 }
